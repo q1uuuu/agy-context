@@ -14,9 +14,15 @@ import {
   analyzeGlobalTokensAsync,
   resolveTranscriptPath,
   warmupGlobalTokenIndex,
-  getCachedWeeklyTokenSummary
+  getCachedWeeklyTokenSummary,
+  flushDiskTokenIndexSync
 } from '../../scripts/context-analyzer.mjs';
-import { checkForUpdates, applyOneClickUpdate } from '../../scripts/updater.mjs';
+import {
+  checkForUpdates,
+  applyOneClickUpdate,
+  getLocalVersion,
+  restartSidecarService
+} from '../../scripts/updater.mjs';
 import { getOverallUnlockStatus, applyUnlock, restoreOriginal, savePreset, getSavedPreset } from '../../scripts/context-unlocker.mjs';
 import {
   fetchAccountQuota,
@@ -30,15 +36,258 @@ import {
 import {
   getTaskMonitorData,
   markTaskRead,
-  markAllTasksRead
+  markAllTasksRead,
+  getActivityHeatmapAsync
 } from '../../scripts/task-monitor.mjs';
+import {
+  writeSidecarRuntime,
+  removeSidecarRuntime
+} from '../../scripts/sidecar-bridge.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_JSON_PATH = join(__dirname, '..', '..', 'plugin.json');
 const PORT = parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || '5173', 10);
 const TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 const HOST = '127.0.0.1';
 
 const staticFileCache = new Map();
+let cachedIndexHtml = null;
+let lastClientActivityAt = 0;
+
+const SHARED_CACHE_TTL = {
+  heatmap: 60000,
+  tasks: 5000,
+  accounts: 15000,
+  unlock: 60000,
+  update: 180000
+};
+
+const sharedCache = {
+  heatmap: null,
+  heatmapAt: 0,
+  heatmapPromise: null,
+  tasksByLimit: new Map(),
+  tasksPromiseByLimit: new Map(),
+  accounts: null,
+  accountsAt: 0,
+  accountsPromise: null,
+  unlock: null,
+  unlockAt: 0,
+  unlockPromise: null,
+  update: null,
+  updateAt: 0,
+  updatePromise: null,
+  warmedAt: 0,
+  warmingPromise: null,
+  p1WarmingPromise: null
+};
+
+const uiCommandClients = new Set();
+let pendingJumpCommand = null;
+
+function pushUiCommand(type, payload = {}) {
+  const frame = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
+  let delivered = 0;
+  for (const res of [...uiCommandClients]) {
+    try {
+      res.write(frame);
+      delivered++;
+    } catch {
+      uiCommandClients.delete(res);
+    }
+  }
+  return delivered;
+}
+
+const sseHeartbeat = setInterval(() => {
+  for (const res of [...uiCommandClients]) {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      uiCommandClients.delete(res);
+    }
+  }
+}, 25000);
+if (typeof sseHeartbeat.unref === 'function') {
+  sseHeartbeat.unref();
+}
+
+function invalidateSharedTasks() {
+  sharedCache.tasksByLimit.clear();
+}
+
+function invalidateSharedAccounts() {
+  sharedCache.accounts = null;
+  sharedCache.accountsAt = 0;
+}
+
+function invalidateSharedUnlock() {
+  sharedCache.unlock = null;
+  sharedCache.unlockAt = 0;
+}
+
+async function getSharedHeatmap({ days = 365, force = false } = {}) {
+  const spanDays = Math.max(30, Math.min(365, Number(days) || 365));
+  if (spanDays !== 365) {
+    return getActivityHeatmapAsync({ days: spanDays, force: Boolean(force) });
+  }
+  const now = Date.now();
+  if (!force && sharedCache.heatmap && now - sharedCache.heatmapAt < SHARED_CACHE_TTL.heatmap) {
+    return sharedCache.heatmap;
+  }
+  if (!force && sharedCache.heatmapPromise) {
+    return sharedCache.heatmapPromise;
+  }
+  const p = (async () => {
+    const data = await getActivityHeatmapAsync({ days: 365, force: Boolean(force) });
+    sharedCache.heatmap = data;
+    sharedCache.heatmapAt = Date.now();
+    return data;
+  })();
+  sharedCache.heatmapPromise = p;
+  try {
+    return await p;
+  } finally {
+    if (sharedCache.heatmapPromise === p) sharedCache.heatmapPromise = null;
+  }
+}
+
+async function getSharedTasks({ sessionLimit = 30, force = false } = {}) {
+  const limit = Math.max(1, Math.min(200, Number(sessionLimit) || 30));
+  const now = Date.now();
+  const cached = sharedCache.tasksByLimit.get(limit);
+  if (!force && cached && now - cached.at < SHARED_CACHE_TTL.tasks) {
+    return cached.data;
+  }
+  const inFlight = !force ? sharedCache.tasksPromiseByLimit.get(limit) : null;
+  if (inFlight) return inFlight;
+
+  const p = (async () => {
+    const data = await getTaskMonitorData({ sessionLimit: limit });
+    sharedCache.tasksByLimit.set(limit, { data, at: Date.now() });
+    return data;
+  })();
+  sharedCache.tasksPromiseByLimit.set(limit, p);
+  try {
+    return await p;
+  } finally {
+    if (sharedCache.tasksPromiseByLimit.get(limit) === p) {
+      sharedCache.tasksPromiseByLimit.delete(limit);
+    }
+  }
+}
+
+async function getSharedAccountsBundle({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && sharedCache.accounts && now - sharedCache.accountsAt < SHARED_CACHE_TTL.accounts) {
+    return sharedCache.accounts;
+  }
+  if (!force && sharedCache.accountsPromise) {
+    return sharedCache.accountsPromise;
+  }
+  const p = (async () => {
+    const quota = await fetchAccountQuota({ forceRefresh: Boolean(force) }).catch((err) => ({
+      available: false,
+      error: err.message
+    }));
+    const currentEmail = quota?.account?.email || '';
+    const accounts = listAccounts({ currentEmail });
+    accounts.weeklyTokenSummary = getCachedWeeklyTokenSummary();
+    const bundle = { quota, accounts };
+    sharedCache.accounts = bundle;
+    sharedCache.accountsAt = Date.now();
+    return bundle;
+  })();
+  sharedCache.accountsPromise = p;
+  try {
+    return await p;
+  } finally {
+    if (sharedCache.accountsPromise === p) sharedCache.accountsPromise = null;
+  }
+}
+
+async function getSharedUnlockStatus({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && sharedCache.unlock && now - sharedCache.unlockAt < SHARED_CACHE_TTL.unlock) {
+    return sharedCache.unlock;
+  }
+  if (!force && sharedCache.unlockPromise) {
+    return sharedCache.unlockPromise;
+  }
+  const p = (async () => {
+    const data = await getOverallUnlockStatus({ forceRefresh: Boolean(force) });
+    sharedCache.unlock = data;
+    sharedCache.unlockAt = Date.now();
+    return data;
+  })();
+  sharedCache.unlockPromise = p;
+  try {
+    return await p;
+  } finally {
+    if (sharedCache.unlockPromise === p) sharedCache.unlockPromise = null;
+  }
+}
+
+async function getSharedUpdateCheck({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && sharedCache.update && now - sharedCache.updateAt < SHARED_CACHE_TTL.update) {
+    return sharedCache.update;
+  }
+  if (!force && sharedCache.updatePromise) {
+    return sharedCache.updatePromise;
+  }
+  const p = (async () => {
+    const data = await checkForUpdates();
+    sharedCache.update = data;
+    sharedCache.updateAt = Date.now();
+    return data;
+  })();
+  sharedCache.updatePromise = p;
+  try {
+    return await p;
+  } finally {
+    if (sharedCache.updatePromise === p) sharedCache.updatePromise = null;
+  }
+}
+
+async function warmSharedSidecarP0() {
+  if (sharedCache.warmingPromise) return sharedCache.warmingPromise;
+  const p = (async () => {
+    await warmupGlobalTokenIndex().catch(() => null);
+    await Promise.allSettled([
+      getSharedHeatmap({ days: 365, force: false }).catch(() => null),
+      getSharedTasks({ sessionLimit: 60, force: false }).catch(() => null)
+    ]);
+    sharedCache.warmedAt = Date.now();
+  })();
+  sharedCache.warmingPromise = p;
+  try {
+    await p;
+  } finally {
+    if (sharedCache.warmingPromise === p) sharedCache.warmingPromise = null;
+  }
+}
+
+async function warmSharedSidecarP1() {
+  if (sharedCache.p1WarmingPromise) return sharedCache.p1WarmingPromise;
+  const p = (async () => {
+    await Promise.allSettled([
+      getSharedAccountsBundle({ force: false }).catch(() => null),
+      getSharedUnlockStatus({ force: false }).catch(() => null)
+    ]);
+  })();
+  sharedCache.p1WarmingPromise = p;
+  try {
+    await p;
+  } finally {
+    if (sharedCache.p1WarmingPromise === p) sharedCache.p1WarmingPromise = null;
+  }
+}
+
+async function warmSharedSidecarCaches() {
+  await warmSharedSidecarP0();
+  await warmSharedSidecarP1();
+}
 
 function readStaticCached(filePath, encoding = null) {
   const mtimeMs = statSync(filePath).mtimeMs;
@@ -189,6 +438,27 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname.startsWith('/api/') && url.pathname !== '/api/plugin/reload') {
+    lastClientActivityAt = Date.now();
+  }
+
+  // API: Authenticated Plugin Service Reload / Stop (for install & uninstall scripts from external terminals)
+  if (url.pathname === '/api/plugin/reload' && req.method === 'POST') {
+    try {
+      const payload = await readJsonBody(req);
+      const mode = payload.mode === 'stop' ? 'stop' : 'restart';
+      const skipMcp = Boolean(payload.skipMcp);
+      try { flushDiskTokenIndexSync(); } catch {}
+      sendJson(res, 200, { success: true, mode, reloading: true }, req, false);
+      setTimeout(() => {
+        restartSidecarService({ allowSelfRespawn: mode !== 'stop', mode, skipMcp }).catch(() => {});
+      }, 60);
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, { success: false, error: err.message }, req);
+    }
+    return;
+  }
+
   // Preload script route
   if (url.pathname === '/preload.js') {
     res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
@@ -203,8 +473,64 @@ const server = createServer(async (req, res) => {
       const start = url.searchParams.get('start') || '';
       const end = url.searchParams.get('end') || '';
       const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      if (force) {
+        sharedCache.heatmap = null;
+        sharedCache.heatmapAt = 0;
+      }
       const data = await analyzeGlobalTokensAsync(range, { start, end, force });
       sendJson(res, 200, data, req);
+    } catch (err) {
+      sendJson(res, 500, { error: err.message }, req);
+    }
+    return;
+  }
+
+  // API: Get 365-day Activity Heatmap (Shared Engine Cache)
+  if (url.pathname === '/api/heatmap' && req.method === 'GET') {
+    try {
+      const days = Math.max(30, Math.min(365, Number(url.searchParams.get('days')) || 365));
+      const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      const data = await getSharedHeatmap({ days, force });
+      sendJson(res, 200, data, req);
+    } catch (err) {
+      sendJson(res, 500, { error: err.message }, req);
+    }
+    return;
+  }
+
+  // API: Unified Dashboard Bootstrap Snapshot (Shared between Left MCP Dashboard & Right Sidecar)
+  if (url.pathname === '/api/dashboard-bootstrap' && req.method === 'GET') {
+    try {
+      const wait = url.searchParams.get('wait') === '1' || url.searchParams.get('wait') === 'true';
+      const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('sessionLimit')) || 60));
+      if (wait) {
+        await warmSharedSidecarP0();
+        if (!sharedCache.accounts || !sharedCache.unlock) {
+          warmSharedSidecarP1().catch(() => {});
+        }
+      } else {
+        if (!sharedCache.warmedAt && !sharedCache.warmingPromise) {
+          warmSharedSidecarP0().catch(() => {});
+        }
+        if (sharedCache.warmedAt && (!sharedCache.accounts || !sharedCache.unlock) && !sharedCache.p1WarmingPromise) {
+          warmSharedSidecarP1().catch(() => {});
+        }
+      }
+      const cachedTasks =
+        sharedCache.tasksByLimit.get(limit)?.data ||
+        sharedCache.tasksByLimit.get(60)?.data ||
+        sharedCache.tasksByLimit.get(30)?.data ||
+        null;
+      const payload = {
+        preset: getSavedPreset(),
+        tasks: cachedTasks,
+        heatmap: sharedCache.heatmap,
+        accounts: sharedCache.accounts,
+        unlockStatus: sharedCache.unlock,
+        warmedAt: sharedCache.warmedAt,
+        warming: Boolean(sharedCache.warmingPromise)
+      };
+      sendJson(res, 200, payload, req);
     } catch (err) {
       sendJson(res, 500, { error: err.message }, req);
     }
@@ -248,7 +574,8 @@ const server = createServer(async (req, res) => {
   // API: Check for Updates
   if (url.pathname === '/api/update/check') {
     try {
-      const data = await checkForUpdates();
+      const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      const data = await getSharedUpdateCheck({ force });
       sendJson(res, 200, data, req);
     } catch (err) {
       sendJson(res, 500, { error: err.message }, req);
@@ -260,6 +587,8 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/api/update/apply' && req.method === 'POST') {
     try {
       const result = await applyOneClickUpdate();
+      sharedCache.update = null;
+      sharedCache.updateAt = 0;
       sendJson(res, 200, result, req, false);
     } catch (err) {
       sendJson(res, 500, { error: err.message }, req);
@@ -271,7 +600,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/api/context/unlock-status') {
     try {
       const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
-      const data = await getOverallUnlockStatus({ forceRefresh: force });
+      const data = await getSharedUnlockStatus({ force });
       sendJson(res, 200, data, req);
     } catch (err) {
       sendJson(res, 500, { error: err.message }, req);
@@ -284,6 +613,7 @@ const server = createServer(async (req, res) => {
     try {
       const payload = await readJsonBody(req);
       const result = await applyUnlock(payload.target || 'desktop');
+      invalidateSharedUnlock();
       sendJson(res, 200, result, req, false);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { error: err.message }, req);
@@ -296,6 +626,7 @@ const server = createServer(async (req, res) => {
     try {
       const payload = await readJsonBody(req);
       const result = await restoreOriginal(payload.target || 'desktop');
+      invalidateSharedUnlock();
       sendJson(res, 200, result, req, false);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { error: err.message }, req);
@@ -308,6 +639,7 @@ const server = createServer(async (req, res) => {
     try {
       const payload = await readJsonBody(req);
       const result = savePreset(payload.preset || '512k');
+      invalidateSharedUnlock();
       sendJson(res, 200, result, req, false);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { error: err.message }, req);
@@ -331,8 +663,13 @@ const server = createServer(async (req, res) => {
     try {
       const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
       const debug = url.searchParams.get('debug') === '1' || url.searchParams.get('debug') === 'true';
-      const data = await fetchAccountQuota({ forceRefresh: force, debug });
-      sendJson(res, 200, data, req);
+      if (debug) {
+        const data = await fetchAccountQuota({ forceRefresh: force, debug: true });
+        sendJson(res, 200, data, req);
+        return;
+      }
+      const bundle = await getSharedAccountsBundle({ force });
+      sendJson(res, 200, bundle.quota, req);
     } catch (err) {
       sendJson(res, 500, { available: false, error: err.message }, req);
     }
@@ -342,11 +679,9 @@ const server = createServer(async (req, res) => {
   // API: List Captured Account Snapshots
   if (url.pathname === '/api/accounts' && req.method === 'GET') {
     try {
-      const quota = await fetchAccountQuota({ forceRefresh: false, autoCapture: false }).catch(() => null);
-      const currentEmail = quota?.account?.email || '';
-      const data = listAccounts({ currentEmail });
-      data.weeklyTokenSummary = getCachedWeeklyTokenSummary();
-      sendJson(res, 200, data, req);
+      const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      const bundle = await getSharedAccountsBundle({ force });
+      sendJson(res, 200, bundle.accounts, req);
     } catch (err) {
       sendJson(res, 500, { error: err.message }, req);
     }
@@ -366,6 +701,7 @@ const server = createServer(async (req, res) => {
       }
       const captureStatus = await captureCurrentAccountSnapshotAsync(quota);
       const list = listAccounts({ currentEmail: quota.account.email });
+      invalidateSharedAccounts();
       sendJson(res, 200, { ...captureStatus, ...list }, req);
     } catch (err) {
       sendJson(res, 500, { captured: false, error: err.message }, req);
@@ -387,6 +723,7 @@ const server = createServer(async (req, res) => {
         else quota = null;
       }
       const result = await switchAccountAsync(payload.accountId, { currentQuota: quota });
+      invalidateSharedAccounts();
       sendJson(res, result.success ? 200 : 400, result, req);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { success: false, error: err.message }, req);
@@ -399,6 +736,7 @@ const server = createServer(async (req, res) => {
     try {
       const payload = await readJsonBody(req);
       const result = await updateAccountAliasAsync(payload.accountId, payload.alias);
+      invalidateSharedAccounts();
       sendJson(res, result.success ? 200 : 400, result, req);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { success: false, error: err.message }, req);
@@ -411,6 +749,7 @@ const server = createServer(async (req, res) => {
     try {
       const payload = await readJsonBody(req);
       const result = await deleteAccountAsync(payload.accountId);
+      invalidateSharedAccounts();
       sendJson(res, result.success ? 200 : 400, result, req);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { success: false, error: err.message }, req);
@@ -432,7 +771,9 @@ const server = createServer(async (req, res) => {
   // API: Multi-Task Monitor (Running & Completed Unread)
   if (url.pathname === '/api/tasks' && req.method === 'GET') {
     try {
-      const data = await getTaskMonitorData({ sessionLimit: 30 });
+      const sessionLimit = Math.max(1, Math.min(200, Number(url.searchParams.get('sessionLimit')) || 30));
+      const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      const data = await getSharedTasks({ sessionLimit, force });
       sendJson(res, 200, data, req);
     } catch (err) {
       sendJson(res, 500, { error: err.message }, req);
@@ -447,7 +788,62 @@ const server = createServer(async (req, res) => {
       const result = payload.all
         ? markAllTasksRead(Array.isArray(payload.items) ? payload.items : [])
         : markTaskRead(payload.conversationId, payload.updateTimeMs);
+      invalidateSharedTasks();
       sendJson(res, result.success ? 200 : 400, result, req);
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, { success: false, error: err.message }, req);
+    }
+    return;
+  }
+
+  // API: Real-time UI Command SSE Stream (Sidecar Frontend <-> MCP App)
+  if (url.pathname === '/api/ui-commands/stream' && req.method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      ...getCorsHeaders(req)
+    });
+    res.write(': connected\n\n');
+    uiCommandClients.add(res);
+
+    if (pendingJumpCommand && pendingJumpCommand.expiresAt > Date.now()) {
+      const cmd = pendingJumpCommand;
+      pendingJumpCommand = null;
+      pushUiCommand('jump-conversation', { conversationId: cmd.conversationId });
+    }
+
+    const cleanup = () => uiCommandClients.delete(res);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    return;
+  }
+
+  // API: Relay Conversation Switch Command to Active Sidecar UI
+  if (url.pathname === '/api/ui-commands/jump-conversation' && req.method === 'POST') {
+    try {
+      const payload = await readJsonBody(req);
+      const conversationId = String(payload.conversationId || '').trim();
+      if (!conversationId || !/^[a-zA-Z0-9_-]+$/.test(conversationId)) {
+        sendJson(res, 400, { success: false, error: '非法的会话 ID' }, req);
+        return;
+      }
+      const delivered = pushUiCommand('jump-conversation', { conversationId });
+      if (delivered > 0) {
+        pendingJumpCommand = null;
+        sendJson(res, 200, { success: true, jumped: true, delivered: true, activeClients: delivered }, req, false);
+      } else {
+        pendingJumpCommand = { conversationId, expiresAt: Date.now() + 15000 };
+        sendJson(res, 200, {
+          success: true,
+          jumped: false,
+          delivered: false,
+          queued: true,
+          activeClients: 0,
+          reason: 'no_sidecar_client'
+        }, req, false);
+      }
     } catch (err) {
       sendJson(res, err.statusCode || 500, { success: false, error: err.message }, req);
     }
@@ -467,11 +863,23 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // Serve Main Dashboard HTML
+  // Serve Main Dashboard HTML (dynamically injecting plugin.json version as single source of truth)
   if (url.pathname === '/' || url.pathname === '/index.html') {
     try {
       const htmlPath = join(__dirname, 'index.html');
-      const html = readStaticCached(htmlPath, 'utf8');
+      const htmlMtimeMs = statSync(htmlPath).mtimeMs;
+      const pluginMtimeMs = existsSync(PLUGIN_JSON_PATH) ? statSync(PLUGIN_JSON_PATH).mtimeMs : 0;
+      let html;
+      if (
+        cachedIndexHtml &&
+        cachedIndexHtml.htmlMtimeMs === htmlMtimeMs &&
+        cachedIndexHtml.pluginMtimeMs === pluginMtimeMs
+      ) {
+        html = cachedIndexHtml.html;
+      } else {
+        html = readFileSync(htmlPath, 'utf8').replaceAll('__AGY_PLUGIN_VERSION__', getLocalVersion());
+        cachedIndexHtml = { htmlMtimeMs, pluginMtimeMs, html };
+      }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
     } catch (err) {
@@ -486,11 +894,49 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
+  try {
+    writeSidecarRuntime({ port: PORT, host: HOST, token: TOKEN });
+  } catch (err) {
+    console.warn('[agy-context] Failed to write sidecar runtime descriptor:', err.message);
+  }
   console.log(`[agy-context] Background Sidecar daemon listening on http://${HOST}:${PORT}`);
   const warmupTimer = setTimeout(() => {
-    warmupGlobalTokenIndex().catch(() => {});
-  }, 500);
+    warmSharedSidecarP0().catch(() => {});
+  }, 250);
   if (typeof warmupTimer.unref === 'function') {
     warmupTimer.unref();
   }
+  const p1WarmupTimer = setTimeout(() => {
+    warmSharedSidecarP1().catch(() => {});
+  }, 1200);
+  if (typeof p1WarmupTimer.unref === 'function') {
+    p1WarmupTimer.unref();
+  }
+  // Periodic background refresh ONLY when a UI client is connected or recently active (zero idle wakeups)
+  const warmRefreshInterval = setInterval(() => {
+    const isRecentlyActive =
+      uiCommandClients.size > 0 ||
+      (lastClientActivityAt > 0 && Date.now() - lastClientActivityAt < 3 * 60 * 1000);
+    if (!isRecentlyActive) return;
+    warmSharedSidecarP0()
+      .then(() => getSharedAccountsBundle({ force: false }).catch(() => null))
+      .catch(() => {});
+  }, 180000);
+  if (typeof warmRefreshInterval.unref === 'function') {
+    warmRefreshInterval.unref();
+  }
+});
+
+const cleanupSidecarRuntime = () => {
+  try { flushDiskTokenIndexSync(); } catch {}
+  removeSidecarRuntime();
+};
+process.on('exit', cleanupSidecarRuntime);
+process.on('SIGINT', () => {
+  cleanupSidecarRuntime();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  cleanupSidecarRuntime();
+  process.exit(0);
 });

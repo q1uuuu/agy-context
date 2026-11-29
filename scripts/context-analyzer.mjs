@@ -530,7 +530,7 @@ function loadDiskTokenIndex() {
   }
 }
 
-function flushDiskTokenIndexSync() {
+export function flushDiskTokenIndexSync() {
   if (!diskIndexDirty) return;
   diskIndexDirty = false;
   const tmpPath = `${DISK_INDEX_PATH}.tmp.${process.pid}.${Date.now()}`;
@@ -595,6 +595,10 @@ function scheduleSaveDiskTokenIndex() {
   }
 }
 
+process.once('beforeExit', () => {
+  try { flushDiskTokenIndexSync(); } catch {}
+});
+
 /**
  * Executes a SQLite query using the system's sqlite3 CLI binary
  * @param {string} dbPath
@@ -619,6 +623,35 @@ function querySqlite(dbPath, sql, timeout = 8000) {
     windowsHide: true
   });
   return JSON.parse(stdout.trim() || '[]');
+}
+
+function querySqliteAsync(dbPath, sql, timeout = 8000) {
+  if (DatabaseSync) {
+    return Promise.resolve(querySqlite(dbPath, sql, timeout));
+  }
+  return new Promise((resolve, reject) => {
+    cp.execFile(
+      'sqlite3',
+      ['-batch', '-json', dbPath, sql],
+      {
+        encoding: 'utf8',
+        maxBuffer: 50 * 1024 * 1024,
+        timeout,
+        windowsHide: true
+      },
+      (err, stdout) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        try {
+          resolve(JSON.parse((stdout || '').trim() || '[]'));
+        } catch (parseErr) {
+          reject(parseErr);
+        }
+      }
+    );
+  });
 }
 
 function parseStepsAndGenRows(stepsRows, genRows, { useRawBlob, source, archivedIds, existingStepRecords = [], startOrdinal = 0, existingLastStepIdx = -1, replaceLastStep = false }) {
@@ -742,6 +775,40 @@ function parseStepsAndGenRows(stepsRows, genRows, { useRawBlob, source, archived
   };
 }
 
+function buildScannedDbEntry(parsed, genRowCount, archivedCount, needPerfSamples) {
+  return {
+    ok: true,
+    unchanged: false,
+    entry: {
+      sig: '',
+      archivedCount,
+      lastGenIdx: parsed.maxGenIdx,
+      genRowCount,
+      lastStepIdx: parsed.maxStepIdx,
+      stepCount: parsed.stepRecords.length,
+      lastStepPending: parsed.lastStepPending,
+      stepRecords: parsed.stepRecords,
+      events: parsed.events,
+      samples: parsed.samples,
+      totalGenerations: parsed.dbGenerations,
+      skippedLarge: parsed.dbSkippedLarge,
+      hasPerfScan: needPerfSamples
+    }
+  };
+}
+
+function getCliDbScanContext(dbPath, archivedIds, needPerfSamples) {
+  const parentDir = path.dirname(path.dirname(dbPath));
+  const source = path.basename(parentDir) || 'antigravity';
+  const archivedCount = archivedIds ? archivedIds.size : 0;
+  const payloadColCli = needPerfSamples
+    ? 'CASE WHEN length(step_payload) <= 1048576 THEN hex(step_payload) ELSE NULL END as p'
+    : 'NULL as p';
+  const stepsSql = `SELECT idx, CASE WHEN length(metadata) <= 65536 THEN hex(metadata) ELSE NULL END as m, status, ${payloadColCli} FROM steps WHERE step_type = 15 ORDER BY idx`;
+  const genSql = 'SELECT idx, hex(data) as h, length(data) as len FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx';
+  return { source, archivedCount, stepsSql, genSql };
+}
+
 function scanSingleConversationDb(dbPath, archivedIds, { needPerfSamples = false, cachedDb = null } = {}) {
   const parentDir = path.dirname(path.dirname(dbPath));
   const source = path.basename(parentDir) || 'antigravity';
@@ -749,9 +816,6 @@ function scanSingleConversationDb(dbPath, archivedIds, { needPerfSamples = false
   const archivedCount = archivedIds ? archivedIds.size : 0;
   const payloadColJs = needPerfSamples
     ? 'CASE WHEN length(step_payload) <= 1048576 THEN step_payload ELSE NULL END as p'
-    : 'NULL as p';
-  const payloadColCli = needPerfSamples
-    ? 'CASE WHEN length(step_payload) <= 1048576 THEN hex(step_payload) ELSE NULL END as p'
     : 'NULL as p';
 
   if (DatabaseSync) {
@@ -841,25 +905,7 @@ function scanSingleConversationDb(dbPath, archivedIds, { needPerfSamples = false
         archivedIds
       });
 
-      return {
-        ok: true,
-        unchanged: false,
-        entry: {
-          sig: '',
-          archivedCount,
-          lastGenIdx: parsed.maxGenIdx,
-          genRowCount: genRows.length,
-          lastStepIdx: parsed.maxStepIdx,
-          stepCount: parsed.stepRecords.length,
-          lastStepPending: parsed.lastStepPending,
-          stepRecords: parsed.stepRecords,
-          events: parsed.events,
-          samples: parsed.samples,
-          totalGenerations: parsed.dbGenerations,
-          skippedLarge: parsed.dbSkippedLarge,
-          hasPerfScan: needPerfSamples
-        }
-      };
+      return buildScannedDbEntry(parsed, genRows.length, archivedCount, needPerfSamples);
     } catch (e) {
       if (e.code === 'ENOENT') throw e;
       return { ok: false };
@@ -870,18 +916,17 @@ function scanSingleConversationDb(dbPath, archivedIds, { needPerfSamples = false
     }
   }
 
+  const cli = getCliDbScanContext(dbPath, archivedIds, needPerfSamples);
   let stepsRows = [];
   let genRows = [];
   try {
-    const stepsSql = `SELECT idx, CASE WHEN length(metadata) <= 65536 THEN hex(metadata) ELSE NULL END as m, status, ${payloadColCli} FROM steps WHERE step_type = 15 ORDER BY idx`;
-    stepsRows = querySqlite(dbPath, stepsSql, 5000);
+    stepsRows = querySqlite(dbPath, cli.stepsSql, 5000);
   } catch (e) {
     if (e.code === 'ENOENT') throw e;
     return { ok: false };
   }
   try {
-    const genSql = 'SELECT idx, hex(data) as h, length(data) as len FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx';
-    genRows = querySqlite(dbPath, genSql, 10000);
+    genRows = querySqlite(dbPath, cli.genSql, 10000);
   } catch (e) {
     if (e.code === 'ENOENT') throw e;
     genRows = [];
@@ -889,29 +934,41 @@ function scanSingleConversationDb(dbPath, archivedIds, { needPerfSamples = false
 
   const parsed = parseStepsAndGenRows(stepsRows, genRows, {
     useRawBlob: false,
-    source,
+    source: cli.source,
     archivedIds
   });
 
-  return {
-    ok: true,
-    unchanged: false,
-    entry: {
-      sig: '',
-      archivedCount,
-      lastGenIdx: parsed.maxGenIdx,
-      genRowCount: genRows.length,
-      lastStepIdx: parsed.maxStepIdx,
-      stepCount: parsed.stepRecords.length,
-      lastStepPending: parsed.lastStepPending,
-      stepRecords: parsed.stepRecords,
-      events: parsed.events,
-      samples: parsed.samples,
-      totalGenerations: parsed.dbGenerations,
-      skippedLarge: parsed.dbSkippedLarge,
-      hasPerfScan: needPerfSamples
-    }
-  };
+  return buildScannedDbEntry(parsed, genRows.length, cli.archivedCount, needPerfSamples);
+}
+
+async function scanSingleConversationDbAsync(dbPath, archivedIds, { needPerfSamples = false, cachedDb = null } = {}) {
+  if (DatabaseSync) {
+    return scanSingleConversationDb(dbPath, archivedIds, { needPerfSamples, cachedDb });
+  }
+
+  const cli = getCliDbScanContext(dbPath, archivedIds, needPerfSamples);
+  let stepsRows = [];
+  let genRows = [];
+  try {
+    stepsRows = await querySqliteAsync(dbPath, cli.stepsSql, 5000);
+  } catch (e) {
+    if (e.code === 'ENOENT') throw e;
+    return { ok: false };
+  }
+  try {
+    genRows = await querySqliteAsync(dbPath, cli.genSql, 10000);
+  } catch (e) {
+    if (e.code === 'ENOENT') throw e;
+    genRows = [];
+  }
+
+  const parsed = parseStepsAndGenRows(stepsRows, genRows, {
+    useRawBlob: false,
+    source: cli.source,
+    archivedIds
+  });
+
+  return buildScannedDbEntry(parsed, genRows.length, cli.archivedCount, needPerfSamples);
 }
 
 function prepareNativeScanContext(includeOlderHistory = false) {
@@ -1292,10 +1349,10 @@ function finalizeNativeScanAggregation(ctx, dbSigsSummary, allDbHits) {
   return result;
 }
 
-function processSingleDbItem(item, ctx, perfState) {
+function prepareDbScanDecision(item, ctx, perfState) {
   const { dbPath, sourceKey, sig: dbSig, effectiveMtimeMs } = item;
   if (!ctx.includeOlderHistory && effectiveMtimeMs > 0 && effectiveMtimeMs < ctx.d30CutoffMs && !dbParseCache.has(dbPath)) {
-    return { scannedFromDisk: false, dbHit: true, sigEntry: null };
+    return { skip: true, step: { scannedFromDisk: false, dbHit: true, sigEntry: null } };
   }
 
   ctx.scannedSources.add(sourceKey);
@@ -1313,13 +1370,16 @@ function processSingleDbItem(item, ctx, perfState) {
         perfState.recentSampleCount++;
       }
     }
-    return { scannedFromDisk: false, dbHit: true, sigEntry: `${dbPath}|${dbSig || ''}|${archivedCount}` };
+    return { skip: true, step: { scannedFromDisk: false, dbHit: true, sigEntry: `${dbPath}|${dbSig || ''}|${archivedCount}` } };
   }
 
   const isWithinPerfWindow = effectiveMtimeMs === 0 || effectiveMtimeMs >= ctx.perfCutoffMs;
   const needPerfSamples = isWithinPerfWindow && perfState.recentSampleCount < 24;
-  const scanRes = scanSingleConversationDb(dbPath, archivedIds, { needPerfSamples, cachedDb });
+  return { skip: false, dbPath, dbSig, archivedIds, archivedCount, cachedDb, needPerfSamples };
+}
 
+function finalizeDbScanDecision(decision, ctx, perfState, scanRes) {
+  const { dbPath, dbSig, archivedCount, cachedDb } = decision;
   if (!scanRes.ok) {
     ctx.unreadable++;
     return { scannedFromDisk: true, dbHit: false, sigEntry: `${dbPath}|${dbSig || ''}|${archivedCount}` };
@@ -1355,6 +1415,26 @@ function processSingleDbItem(item, ctx, perfState) {
   };
 }
 
+function processSingleDbItem(item, ctx, perfState) {
+  const decision = prepareDbScanDecision(item, ctx, perfState);
+  if (decision.skip) return decision.step;
+  const scanRes = scanSingleConversationDb(decision.dbPath, decision.archivedIds, {
+    needPerfSamples: decision.needPerfSamples,
+    cachedDb: decision.cachedDb
+  });
+  return finalizeDbScanDecision(decision, ctx, perfState, scanRes);
+}
+
+async function processSingleDbItemAsync(item, ctx, perfState) {
+  const decision = prepareDbScanDecision(item, ctx, perfState);
+  if (decision.skip) return decision.step;
+  const scanRes = await scanSingleConversationDbAsync(decision.dbPath, decision.archivedIds, {
+    needPerfSamples: decision.needPerfSamples,
+    cachedDb: decision.cachedDb
+  });
+  return finalizeDbScanDecision(decision, ctx, perfState, scanRes);
+}
+
 /**
  * Cross-platform Pure JavaScript Native Antigravity SQLite & Protobuf scanner.
  * Supports persistent incremental disk indexing and 7-day step_payload pruning.
@@ -1378,7 +1458,7 @@ export function scanNativeStatsJs({ includeOlderHistory = false } = {}) {
 
 /**
  * Non-blocking chunked async variant of scanNativeStatsJs that yields to the event loop
- * every few SQLite files so live context/quota endpoints stay responsive.
+ * every few SQLite files and uses async sqlite3 execution when node:sqlite is absent.
  * @param {{ includeOlderHistory?: boolean }} [options]
  * @returns {Promise<object>}
  */
@@ -1390,7 +1470,7 @@ export async function scanNativeStatsJsAsync({ includeOlderHistory = false } = {
   let diskScansInChunk = 0;
 
   for (const item of ctx.dbItems) {
-    const step = processSingleDbItem(item, ctx, perfState);
+    const step = await processSingleDbItemAsync(item, ctx, perfState);
     if (!step.dbHit) allDbHits = false;
     if (step.sigEntry) dbSigsSummary.push(step.sigEntry);
     if (step.scannedFromDisk) {
@@ -1589,10 +1669,15 @@ export async function runNativeStatsScanAsync({ force = false, includeOlderHisto
 
 /**
  * Warms up the token index cache in the background on sidecar startup.
+ * @param {{ includeOlderHistory?: boolean }} [options]
  */
-export async function warmupGlobalTokenIndex() {
-  if (cachedNativeStats || inFlightNativeScanPromise) return cachedNativeStats;
-  return runNativeStatsScanAsync({ force: false, includeOlderHistory: false });
+export async function warmupGlobalTokenIndex({ includeOlderHistory = false } = {}) {
+  const hasNeededHistory = !includeOlderHistory || lastNativeIncludesOlder || scannedFullHistory;
+  if (cachedNativeStats && hasNeededHistory) return cachedNativeStats;
+  if (inFlightNativeScanPromise && (!includeOlderHistory || inFlightIncludesOlder)) {
+    return inFlightNativeScanPromise;
+  }
+  return runNativeStatsScanAsync({ force: false, includeOlderHistory });
 }
 
 /**

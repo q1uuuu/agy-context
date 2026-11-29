@@ -259,7 +259,7 @@ function cleanupStaleTempFiles(binaryPath) {
  */
 export function resolveTargetBinaries(forceRefresh = false) {
   const now = Date.now();
-  if (!forceRefresh && targetBinariesCache && (now - targetBinariesCache.ts < 60000)) {
+  if (!forceRefresh && targetBinariesCache && (now - targetBinariesCache.ts < 600000)) {
     return targetBinariesCache.value;
   }
 
@@ -351,9 +351,7 @@ export function resolveTargetBinaries(forceRefresh = false) {
     } catch (e) {}
   }
 
-  if (result.desktop || result.cli) {
-    targetBinariesCache = { ts: now, value: result };
-  }
+  targetBinariesCache = { ts: now, value: result };
   return result;
 }
 

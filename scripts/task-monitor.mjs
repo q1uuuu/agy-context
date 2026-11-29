@@ -688,15 +688,55 @@ function formatLocalDateKey(date) {
   return `${y}-${m}-${d}`;
 }
 
+const HEATMAP_CACHE_TTL_MS = 20000;
+let cachedHeatmapEntry = null;
+const inFlightHeatmapMap = new Map();
+
+function buildHeatmapDayKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /**
  * Compute 365-day activity heatmap & summary KPIs from full local SQLite history.
  * @param {{ days?: number, force?: boolean }} [options]
  */
 export async function getActivityHeatmapAsync({ days = 365, force = false } = {}) {
   const spanDays = Math.max(30, Math.min(365, Number(days) || 365));
-  const raw = await runNativeStatsScanAsync({ force, includeOlderHistory: true });
+  const nowDayKey = buildHeatmapDayKey();
 
-  const today = new Date();
+  if (
+    !force &&
+    cachedHeatmapEntry &&
+    cachedHeatmapEntry.spanDays === spanDays &&
+    cachedHeatmapEntry.dayKey === nowDayKey &&
+    Date.now() - cachedHeatmapEntry.cachedAt < HEATMAP_CACHE_TTL_MS
+  ) {
+    return cachedHeatmapEntry.data;
+  }
+
+  if (!force && inFlightHeatmapMap.has(spanDays)) {
+    return inFlightHeatmapMap.get(spanDays);
+  }
+
+  const computePromise = (async () => {
+    const raw = await runNativeStatsScanAsync({ force, includeOlderHistory: true });
+    const computeDayKey = buildHeatmapDayKey();
+
+    if (
+      !force &&
+      cachedHeatmapEntry &&
+      cachedHeatmapEntry.spanDays === spanDays &&
+      cachedHeatmapEntry.dayKey === computeDayKey &&
+      cachedHeatmapEntry.rawRef === raw
+    ) {
+      cachedHeatmapEntry.cachedAt = Date.now();
+      return cachedHeatmapEntry.data;
+    }
+
+    const today = new Date();
   today.setHours(0, 0, 0, 0);
   const startDate = new Date(today);
   startDate.setDate(startDate.getDate() - (spanDays - 1));
@@ -893,33 +933,55 @@ export async function getActivityHeatmapAsync({ days = 365, force = false } = {}
     ? Math.round((totalCached / (totalInput + totalCached)) * 1000) / 10
     : 0;
 
-  return {
-    spanDays,
-    startDate: formatLocalDateKey(startDate),
-    endDate: formatLocalDateKey(today),
-    cells,
-    monthlyTrend,
-    topModels,
-    summary: {
-      totalActiveDays,
-      totalDays: spanDays,
-      activeRatePercent: Math.round((totalActiveDays / spanDays) * 1000) / 10,
-      currentStreak,
-      longestStreak,
-      totalTokens,
-      totalTokensCompact: formatCompactNumber(totalTokens),
-      totalInputCompact: formatCompactNumber(totalInput),
-      totalOutputCompact: formatCompactNumber(totalOutput),
-      totalRequests,
-      totalCost,
-      totalCostFormatted: `$${totalCost.toFixed(2)}`,
-      cacheHitRatio,
-      avgDailyActiveTokens: totalActiveDays > 0 ? Math.round(totalTokens / totalActiveDays) : 0,
-      avgDailyActiveCompact: totalActiveDays > 0 ? formatCompactNumber(Math.round(totalTokens / totalActiveDays)) : '0',
-      peakDay,
-      topModel: topModels[0] || null,
-      databasesScanned: raw?.databases_scanned || 0,
-      generationsScanned: raw?.generations_scanned || 0
+    const result = {
+      spanDays,
+      startDate: formatLocalDateKey(startDate),
+      endDate: formatLocalDateKey(today),
+      cells,
+      monthlyTrend,
+      topModels,
+      summary: {
+        totalActiveDays,
+        totalDays: spanDays,
+        activeRatePercent: Math.round((totalActiveDays / spanDays) * 1000) / 10,
+        currentStreak,
+        longestStreak,
+        totalTokens,
+        totalTokensCompact: formatCompactNumber(totalTokens),
+        totalInputCompact: formatCompactNumber(totalInput),
+        totalOutputCompact: formatCompactNumber(totalOutput),
+        totalRequests,
+        totalCost,
+        totalCostFormatted: `$${totalCost.toFixed(2)}`,
+        cacheHitRatio,
+        avgDailyActiveTokens: totalActiveDays > 0 ? Math.round(totalTokens / totalActiveDays) : 0,
+        avgDailyActiveCompact: totalActiveDays > 0 ? formatCompactNumber(Math.round(totalTokens / totalActiveDays)) : '0',
+        peakDay,
+        topModel: topModels[0] || null,
+        databasesScanned: raw?.databases_scanned || 0,
+        generationsScanned: raw?.generations_scanned || 0
+      }
+    };
+
+    cachedHeatmapEntry = {
+      spanDays,
+      dayKey: computeDayKey,
+      cachedAt: Date.now(),
+      rawRef: raw,
+      data: result
+    };
+
+    return result;
+  })();
+
+  if (!force) {
+    inFlightHeatmapMap.set(spanDays, computePromise);
+  }
+  try {
+    return await computePromise;
+  } finally {
+    if (inFlightHeatmapMap.get(spanDays) === computePromise) {
+      inFlightHeatmapMap.delete(spanDays);
     }
-  };
+  }
 }

@@ -65,6 +65,50 @@ function getVaultKeyPath(vaultDir = null) {
   return path.join(getVaultDir(vaultDir), '.vault.key');
 }
 
+export function getLiveQuotaCachePath(vaultDir = null) {
+  return path.join(getVaultDir(vaultDir), 'live-quota-cache.json');
+}
+
+export function writeLiveQuotaCache(quotaPayload, vaultDir = null) {
+  if (!quotaPayload?.available || !quotaPayload?.account) return false;
+  ensureVaultDir(vaultDir);
+  const sanitized = {
+    available: true,
+    fetchedAt: quotaPayload.fetchedAt || new Date().toISOString(),
+    quotaSource: quotaPayload.quotaSource || null,
+    hasWeeklyData: Boolean(quotaPayload.hasWeeklyData),
+    account: quotaPayload.account,
+    credits: quotaPayload.credits || null,
+    models: Array.isArray(quotaPayload.models) ? quotaPayload.models : [],
+    quotaGroups: Array.isArray(quotaPayload.quotaGroups) ? quotaPayload.quotaGroups : [],
+    summary: quotaPayload.summary || null
+  };
+  writeFileAtomic(getLiveQuotaCachePath(vaultDir), JSON.stringify(sanitized, null, 2), 0o600);
+  return true;
+}
+
+export function readLiveQuotaCache({ maxAgeMs = 6 * 3600 * 1000, vaultDir = null } = {}) {
+  const cachePath = getLiveQuotaCachePath(vaultDir);
+  try {
+    if (!fs.existsSync(cachePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (!parsed?.available || !parsed?.account || !parsed?.fetchedAt) return null;
+    const fetchedMs = Date.parse(parsed.fetchedAt);
+    if (!Number.isFinite(fetchedMs)) return null;
+    const staleAgeMs = Math.max(0, Date.now() - fetchedMs);
+    if (staleAgeMs > maxAgeMs) return null;
+    return {
+      ...parsed,
+      available: true,
+      cached: true,
+      fromDiskCache: true,
+      staleAgeMs
+    };
+  } catch {
+    return null;
+  }
+}
+
 function ensureVaultDir(vaultDir = null) {
   const dir = getVaultDir(vaultDir);
   if (!fs.existsSync(dir)) {
@@ -2077,6 +2121,11 @@ async function executeFetchAccountQuota({ forceRefresh = false, autoCapture = tr
 
   if (!hasOverrides && !debug) {
     cachedQuotaState = { ts: now, data: finalData };
+    try {
+      writeLiveQuotaCache(quotaPayload, vaultDir);
+    } catch (err) {
+      console.warn('[agy-context] Failed to write live quota cache:', err.message);
+    }
   }
 
   return finalData;
@@ -2529,9 +2578,53 @@ export function resolveAntigravityAppExecutable() {
   return null;
 }
 
+function getLastRestartLogPath(vaultDir = null) {
+  return path.join(getVaultDir(vaultDir), 'last-restart.log');
+}
+
 /**
- * Spawns a detached OS-specific helper that stops Antigravity and relaunches it cleanly.
- * Delays briefly (~600-700ms) so the HTTP response can reach the UI before processes terminate.
+ * Collects live Antigravity Desktop and Language Server PIDs using exact executable
+ * names (comm=) so helper/worker Node processes are never matched or killed.
+ * @returns {number[]}
+ */
+function collectAntigravityPids() {
+  const pids = new Set();
+  const selfPid = process.pid;
+  if (process.platform === 'darwin') {
+    try {
+      const out = cp.execFileSync('ps', ['-axo', 'pid=,comm='], { encoding: 'utf8', timeout: 2500 });
+      for (const line of out.split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)\s+(.+)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const comm = m[2];
+        if (!Number.isInteger(pid) || pid <= 1 || pid === selfPid) continue;
+        if (/\/Antigravity\.app\/|language_server_macos/i.test(comm)) {
+          pids.add(pid);
+        }
+      }
+    } catch {}
+  } else if (process.platform === 'linux') {
+    try {
+      const out = cp.execFileSync('ps', ['-axo', 'pid=,comm='], { encoding: 'utf8', timeout: 2500 });
+      for (const line of out.split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)\s+(.+)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const comm = m[2];
+        if (!Number.isInteger(pid) || pid <= 1 || pid === selfPid) continue;
+        if (/(?:^|\/)antigravity$|language_server_linux/i.test(comm)) {
+          pids.add(pid);
+        }
+      }
+    } catch {}
+  }
+  return [...pids];
+}
+
+/**
+ * Spawns a zero-temp-file detached pure-Node helper that stops Antigravity cleanly
+ * and relaunches it outside the host process tree.
  * @returns {{ success: boolean, restarting?: boolean, launchMethod?: string, wmiError?: string, executablePath?: string, error?: string }}
  */
 export function restartAntigravityApp() {
@@ -2543,44 +2636,57 @@ export function restartAntigravityApp() {
     };
   }
 
+  ensureVaultDir();
+  const logPath = getLastRestartLogPath();
+
   if (process.platform === 'win32') {
-    const comSpec = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
     const psExe = getWindowsPowerShellExe();
-    const exeDir = path.dirname(exePath).replace(/%/g, '%%');
-    const safeExePath = exePath.replace(/%/g, '%%');
-    const batPath = path.join(os.tmpdir(), `agy-restart-${Date.now()}-${process.pid}.cmd`);
+    const cfgB64 = Buffer.from(JSON.stringify({ exePath, logPath }), 'utf8').toString('base64');
 
-    const batLines = [
-      '@echo off',
-      'chcp 65001 >nul 2>&1',
-      'ping 127.0.0.1 -n 2 >nul',
-      'set /a count=0',
-      ':waitloop',
-      '"%SystemRoot%\\System32\\taskkill.exe" /F /IM Antigravity.exe >nul 2>&1',
-      '"%SystemRoot%\\System32\\taskkill.exe" /F /IM language_server.exe >nul 2>&1',
-      '"%SystemRoot%\\System32\\tasklist.exe" /NH /FI "IMAGENAME eq Antigravity.exe" 2>nul | "%SystemRoot%\\System32\\findstr.exe" /I "Antigravity.exe" >nul 2>&1',
-      'if not errorlevel 1 goto keepwaiting',
-      '"%SystemRoot%\\System32\\tasklist.exe" /NH /FI "IMAGENAME eq language_server.exe" 2>nul | "%SystemRoot%\\System32\\findstr.exe" /I "language_server.exe" >nul 2>&1',
-      'if not errorlevel 1 goto keepwaiting',
-      'goto launch',
-      ':keepwaiting',
-      'set /a count+=1',
-      'if %count% GEQ 30 goto launch',
-      'ping 127.0.0.1 -n 2 >nul',
-      'goto waitloop',
-      ':launch',
-      'ping 127.0.0.1 -n 2 >nul',
-      `start "" /D "${exeDir}" "${safeExePath}"`,
-      'del "%~f0" >nul 2>&1'
-    ];
-    fs.writeFileSync(batPath, batLines.join('\r\n') + '\r\n', 'utf8');
+    const winWorker = `
+      const fs = require('fs');
+      const path = require('path');
+      const cp = require('child_process');
+      const cfgArg = process.argv.find(a => a.startsWith('--agy-cfg=')) || '';
+      const cfg = JSON.parse(Buffer.from(cfgArg.slice(10), 'base64').toString('utf8'));
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const alive = () => {
+        for (const img of ['Antigravity.exe', 'language_server.exe', 'language_server_windows_x64.exe']) {
+          try {
+            const out = cp.execFileSync('tasklist.exe', ['/NH', '/FI', 'IMAGENAME eq ' + img], { encoding: 'utf8', windowsHide: true, timeout: 2500 });
+            if (out.toLowerCase().includes(img.toLowerCase())) return true;
+          } catch {}
+        }
+        return false;
+      };
+      (async () => {
+        const logs = ['[' + new Date().toISOString() + '] win32 restart start: ' + cfg.exePath];
+        await sleep(500);
+        try { cp.execFileSync('taskkill.exe', ['/IM', 'Antigravity.exe'], { stdio: 'ignore', windowsHide: true, timeout: 4000 }); } catch {}
+        for (let i = 0; i < 15; i++) {
+          if (!alive()) break;
+          if (i >= 4) {
+            for (const img of ['Antigravity.exe', 'language_server.exe', 'language_server_windows_x64.exe']) {
+              try { cp.execFileSync('taskkill.exe', ['/F', '/IM', img], { stdio: 'ignore', windowsHide: true, timeout: 2500 }); } catch {}
+            }
+          }
+          await sleep(300);
+        }
+        await sleep(450);
+        const child = cp.spawn(cfg.exePath, [], { detached: true, stdio: 'ignore', cwd: path.dirname(cfg.exePath) });
+        child.unref();
+        logs.push('[' + new Date().toISOString() + '] spawned pid=' + (child.pid || 'unknown'));
+        try { fs.writeFileSync(cfg.logPath, logs.join('\\n') + '\\n', 'utf8'); } catch {}
+      })().catch(err => {
+        try { fs.writeFileSync(cfg.logPath, 'win32 restart failed: ' + (err && err.stack || err) + '\\n', 'utf8'); } catch {}
+      });
+    `;
 
-    const cmdLine = `"${comSpec}" /d /c "${batPath}"`;
-
+    const workerB64 = Buffer.from(winWorker, 'utf8').toString('base64');
+    const cmdLine = `"${process.execPath}" -e "eval(Buffer.from('${workerB64}','base64').toString())" --agy-cfg=${cfgB64}`;
     const escapedCmd = cmdLine.replace(/'/g, "''");
 
     // Spawn via WMI Win32_Process so the restart helper runs in Session 1 outside Antigravity's Job Object
-    // and survives when Antigravity & language_server are terminated.
     let wmiLaunched = false;
     let wmiError = '';
     try {
@@ -2597,8 +2703,8 @@ export function restartAntigravityApp() {
 
     if (!wmiLaunched) {
       const child = cp.spawn(
-        comSpec,
-        ['/d', '/c', 'start', '', '/b', comSpec, '/d', '/c', batPath],
+        process.execPath,
+        ['-e', `eval(Buffer.from('${workerB64}','base64').toString())`, `--agy-cfg=${cfgB64}`],
         { detached: true, stdio: 'ignore', windowsHide: true }
       );
       child.unref();
@@ -2606,30 +2712,157 @@ export function restartAntigravityApp() {
     return {
       success: true,
       restarting: true,
-      launchMethod: wmiLaunched ? 'wmi' : 'fallback',
+      launchMethod: wmiLaunched ? 'wmi-node' : 'node-detached',
       ...(wmiError ? { wmiError } : {}),
       executablePath: exePath
     };
   }
 
   if (process.platform === 'darwin') {
-    const escaped = exePath.replace(/'/g, "'\\''");
-    const sh = `sleep 0.7; osascript -e 'tell application "Antigravity" to quit' >/dev/null 2>&1 || true; sleep 1.2; pkill -9 -f 'Antigravity\\.app' >/dev/null 2>&1 || true; pkill -9 -f 'language_server' >/dev/null 2>&1 || true; i=0; while [ $i -lt 25 ]; do pgrep -f 'Antigravity\\.app|language_server' >/dev/null 2>&1 || break; sleep 0.2; i=$((i+1)); done; sleep 0.4; open -n -a '${escaped}'`;
-    const child = cp.spawn('sh', ['-c', sh], { detached: true, stdio: 'ignore' });
+    const targetPids = collectAntigravityPids();
+    const darwinWorker = `
+      const fs = require('fs');
+      const cp = require('child_process');
+      process.on('SIGHUP', () => {});
+      const exePath = process.env.AGY_RESTART_EXE;
+      const logPath = process.env.AGY_RESTART_LOG;
+      const seedPids = (process.env.AGY_RESTART_PIDS || '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 1 && n !== process.pid);
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const isPidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === 'EPERM'; } };
+      const scanLivePids = () => {
+        const outSet = new Set();
+        try {
+          const out = cp.execFileSync('ps', ['-axo', 'pid=,comm='], { encoding: 'utf8', timeout: 2500 });
+          for (const line of out.split(/\\r?\\n/)) {
+            const m = line.trim().match(/^(\\d+)\\s+(.+)$/);
+            if (!m) continue;
+            const pid = Number(m[1]);
+            const comm = m[2];
+            if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+            if (/\\/Antigravity\\.app\\/|language_server_macos/i.test(comm)) outSet.add(pid);
+          }
+        } catch {}
+        return outSet;
+      };
+      const getRemaining = () => {
+        const live = scanLivePids();
+        for (const p of seedPids) { if (isPidAlive(p)) live.add(p); }
+        return [...live];
+      };
+      (async () => {
+        const logs = ['[' + new Date().toISOString() + '] darwin restart start: ' + exePath + ' seedPids=' + seedPids.join(',')];
+        await sleep(450);
+        try { cp.execFileSync('osascript', ['-e', 'tell application "Antigravity" to quit'], { stdio: 'ignore', timeout: 4000 }); } catch {}
+        let deadline = Date.now() + 4500;
+        while (Date.now() < deadline && getRemaining().length > 0) await sleep(150);
+        let rem = getRemaining();
+        if (rem.length > 0) {
+          logs.push('SIGTERM remaining=' + rem.join(','));
+          for (const p of rem) { try { process.kill(p, 'SIGTERM'); } catch {} }
+          deadline = Date.now() + 1500;
+          while (Date.now() < deadline && getRemaining().length > 0) await sleep(150);
+        }
+        rem = getRemaining();
+        if (rem.length > 0) {
+          logs.push('SIGKILL remaining=' + rem.join(','));
+          for (const p of rem) { try { process.kill(p, 'SIGKILL'); } catch {} }
+          deadline = Date.now() + 1200;
+          while (Date.now() < deadline && getRemaining().length > 0) await sleep(120);
+        }
+        await sleep(400);
+        cp.execFileSync('open', ['-a', exePath], { stdio: 'ignore', timeout: 8000 });
+        logs.push('[' + new Date().toISOString() + '] open -a dispatched');
+        await sleep(2200);
+        if (scanLivePids().size === 0) {
+          logs.push('[' + new Date().toISOString() + '] fallback open -n -a');
+          cp.execFileSync('open', ['-n', '-a', exePath], { stdio: 'ignore', timeout: 8000 });
+        }
+        if (logPath) try { fs.writeFileSync(logPath, logs.join('\\n') + '\\n', 'utf8'); } catch {}
+      })().catch(err => {
+        if (logPath) try { fs.writeFileSync(logPath, 'darwin restart failed: ' + (err && err.stack || err) + '\\n', 'utf8'); } catch {}
+      });
+    `;
+
+    const child = cp.spawn(process.execPath, ['-e', darwinWorker], {
+      detached: true,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        AGY_RESTART_EXE: exePath,
+        AGY_RESTART_PIDS: targetPids.join(','),
+        AGY_RESTART_LOG: logPath
+      }
+    });
     child.unref();
-    return { success: true, restarting: true, launchMethod: 'sh', executablePath: exePath };
+    return { success: true, restarting: true, launchMethod: 'node-detached', executablePath: exePath };
   }
 
   if (process.platform === 'linux') {
-    const escaped = exePath.replace(/'/g, "'\\''");
-    const sh = `sleep 0.7; pkill -TERM -x antigravity >/dev/null 2>&1 || true; pkill -TERM -f 'language_server' >/dev/null 2>&1 || true; sleep 1.2; pkill -KILL -x antigravity >/dev/null 2>&1 || true; pkill -KILL -f 'language_server' >/dev/null 2>&1 || true; i=0; while [ $i -lt 25 ]; do pgrep -x antigravity >/dev/null 2>&1 || pgrep -f 'language_server' >/dev/null 2>&1 || break; sleep 0.2; i=$((i+1)); done; sleep 0.4; nohup '${escaped}' >/dev/null 2>&1 &`;
-    let launchMethod = 'sh';
+    const targetPids = collectAntigravityPids();
+    const linuxWorker = `
+      const fs = require('fs');
+      const cp = require('child_process');
+      process.on('SIGHUP', () => {});
+      const exePath = process.env.AGY_RESTART_EXE;
+      const logPath = process.env.AGY_RESTART_LOG;
+      const seedPids = (process.env.AGY_RESTART_PIDS || '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 1 && n !== process.pid);
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const isPidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === 'EPERM'; } };
+      const scanLivePids = () => {
+        const outSet = new Set();
+        try {
+          const out = cp.execFileSync('ps', ['-axo', 'pid=,comm='], { encoding: 'utf8', timeout: 2500 });
+          for (const line of out.split(/\\r?\\n/)) {
+            const m = line.trim().match(/^(\\d+)\\s+(.+)$/);
+            if (!m) continue;
+            const pid = Number(m[1]);
+            const comm = m[2];
+            if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+            if (/(?:^|\\/)antigravity$|language_server_linux/i.test(comm)) outSet.add(pid);
+          }
+        } catch {}
+        return outSet;
+      };
+      const getRemaining = () => {
+        const live = scanLivePids();
+        for (const p of seedPids) { if (isPidAlive(p)) live.add(p); }
+        return [...live];
+      };
+      (async () => {
+        const logs = ['[' + new Date().toISOString() + '] linux restart start: ' + exePath];
+        await sleep(450);
+        for (const p of getRemaining()) { try { process.kill(p, 'SIGTERM'); } catch {} }
+        let deadline = Date.now() + 3000;
+        while (Date.now() < deadline && getRemaining().length > 0) await sleep(150);
+        const rem = getRemaining();
+        if (rem.length > 0) {
+          for (const p of rem) { try { process.kill(p, 'SIGKILL'); } catch {} }
+          deadline = Date.now() + 1200;
+          while (Date.now() < deadline && getRemaining().length > 0) await sleep(120);
+        }
+        await sleep(400);
+        const child = cp.spawn(exePath, [], { detached: true, stdio: 'ignore' });
+        child.unref();
+        logs.push('[' + new Date().toISOString() + '] spawned pid=' + (child.pid || 'unknown'));
+        if (logPath) try { fs.writeFileSync(logPath, logs.join('\\n') + '\\n', 'utf8'); } catch {}
+      })().catch(err => {
+        if (logPath) try { fs.writeFileSync(logPath, 'linux restart failed: ' + (err && err.stack || err) + '\\n', 'utf8'); } catch {}
+      });
+    `;
+
+    const env = {
+      ...process.env,
+      AGY_RESTART_EXE: exePath,
+      AGY_RESTART_PIDS: targetPids.join(','),
+      AGY_RESTART_LOG: logPath
+    };
+    let launchMethod = 'node-detached';
     try {
-      const child = cp.spawn('setsid', ['sh', '-c', sh], { detached: true, stdio: 'ignore' });
+      const child = cp.spawn('setsid', [process.execPath, '-e', linuxWorker], { detached: true, stdio: 'ignore', env });
       child.unref();
-      launchMethod = 'setsid';
+      launchMethod = 'setsid-node';
     } catch {
-      const child = cp.spawn('sh', ['-c', sh], { detached: true, stdio: 'ignore' });
+      const child = cp.spawn(process.execPath, ['-e', linuxWorker], { detached: true, stdio: 'ignore', env });
       child.unref();
     }
     return { success: true, restarting: true, launchMethod, executablePath: exePath };
