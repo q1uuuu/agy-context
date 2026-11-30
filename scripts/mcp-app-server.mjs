@@ -13,8 +13,8 @@ import {
   analyzeTranscript,
   analyzeGlobalTokensAsync,
   resolveTranscriptPath,
-  warmupGlobalTokenIndex,
-  getCachedWeeklyTokenSummary
+  getCachedWeeklyTokenSummary,
+  flushDiskTokenIndexSync
 } from './context-analyzer.mjs';
 import {
   getTaskMonitorData,
@@ -29,8 +29,10 @@ import {
   switchAccountAsync,
   updateAccountAliasAsync,
   deleteAccountAsync,
-  restartAntigravityApp
+  restartAntigravityApp,
+  readLiveQuotaCache
 } from './account-manager.mjs';
+import { callSidecarApi } from './sidecar-bridge.mjs';
 import {
   getOverallUnlockStatus,
   applyUnlock,
@@ -50,6 +52,7 @@ const APP_DATA_DIR = process.env.ANTIGRAVITY_APP_DATA_DIR || path.join(os.homedi
 const DASHBOARD_URI = 'ui://agy-context/dashboard.html';
 const DASHBOARD_MIME = 'text/html;profile=mcp-app';
 const LOGO_PATH = path.join(PLUGIN_ROOT, 'assets', 'logo.svg');
+const PLUGIN_JSON_PATH = path.join(PLUGIN_ROOT, 'plugin.json');
 const DEFAULT_HTML_PATH = path.join(PLUGIN_ROOT, 'mcp-app', 'dashboard.html');
 
 const APP_ONLY_META = {
@@ -92,6 +95,18 @@ const TOOLS = [
       type: 'object',
       properties: {
         sessionLimit: { type: 'number' }
+      }
+    },
+    _meta: APP_ONLY_META
+  },
+  {
+    name: 'app_jump_conversation',
+    title: 'Jump To Conversation',
+    description: 'Relay a native conversation switch command to the active Antigravity Sidecar UI.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: { type: 'string' }
       }
     },
     _meta: APP_ONLY_META
@@ -199,23 +214,186 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string' }
+        action: { type: 'string' },
+        force: { type: 'boolean' }
       }
     },
     _meta: APP_ONLY_META
   }
 ];
 
+const DASHBOARD_UI_META = {
+  prefersBorder: false,
+  csp: {
+    resourceDomains: [
+      'https://fonts.googleapis.com',
+      'https://fonts.gstatic.com'
+    ]
+  }
+};
+
+let cachedHtmlEntry = null;
+const warmCache = {
+  heatmap: null,
+  tasks: null,
+  accounts: null,
+  unlockStatus: null,
+  updatedAt: 0
+};
+let inFlightWarmup = null;
+let lastToolActivityAt = 0;
+
 function readDashboardHtml() {
   const customPath = process.env.AGY_CONTEXT_DASHBOARD_HTML;
   const htmlPath = customPath && fs.existsSync(customPath) ? customPath : DEFAULT_HTML_PATH;
+  const htmlMtimeMs = fs.statSync(htmlPath).mtimeMs;
+  const hasLogo = fs.existsSync(LOGO_PATH);
+  const logoMtimeMs = hasLogo ? fs.statSync(LOGO_PATH).mtimeMs : 0;
+  const pluginMtimeMs = fs.existsSync(PLUGIN_JSON_PATH) ? fs.statSync(PLUGIN_JSON_PATH).mtimeMs : 0;
+
+  if (
+    cachedHtmlEntry &&
+    cachedHtmlEntry.htmlPath === htmlPath &&
+    cachedHtmlEntry.htmlMtimeMs === htmlMtimeMs &&
+    cachedHtmlEntry.logoMtimeMs === logoMtimeMs &&
+    cachedHtmlEntry.pluginMtimeMs === pluginMtimeMs
+  ) {
+    return cachedHtmlEntry.html;
+  }
+
   let html = fs.readFileSync(htmlPath, 'utf8');
-  if (fs.existsSync(LOGO_PATH) && html.includes('__AGY_LOGO_DATA_URI__')) {
+  if (html.includes('__AGY_PLUGIN_VERSION__')) {
+    html = html.replaceAll('__AGY_PLUGIN_VERSION__', getLocalVersion());
+  }
+  if (hasLogo && html.includes('__AGY_LOGO_DATA_URI__')) {
     const svg = fs.readFileSync(LOGO_PATH, 'utf8');
     const dataUri = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
     html = html.replaceAll('__AGY_LOGO_DATA_URI__', dataUri);
   }
+  cachedHtmlEntry = { html, htmlPath, htmlMtimeMs, logoMtimeMs, pluginMtimeMs };
   return html;
+}
+
+async function fetchTasksPayload(sessionLimit = 60, { force = false } = {}) {
+  const limit = Math.max(1, Math.min(200, Number(sessionLimit) || 60));
+  const bridged = await callSidecarApi(
+    `/api/tasks?sessionLimit=${limit}${force ? '&force=1' : ''}`,
+    { timeoutMs: 3000 }
+  );
+  if (bridged && Array.isArray(bridged.running)) {
+    const data = { ...bridged, viaSidecarBridge: true };
+    warmCache.tasks = data;
+    return data;
+  }
+  const data = await getTaskMonitorData({ sessionLimit: limit });
+  warmCache.tasks = data;
+  return data;
+}
+
+async function fetchHeatmapPayload(days = 365, force = false) {
+  const spanDays = Math.max(30, Math.min(365, Number(days) || 365));
+  const bridged = await callSidecarApi(
+    `/api/heatmap?days=${spanDays}${force ? '&force=1' : ''}`,
+    { timeoutMs: force ? 12000 : 6000 }
+  );
+  if (bridged && bridged.summary && Array.isArray(bridged.cells)) {
+    const data = { ...bridged, viaSidecarBridge: true };
+    if (spanDays >= 365) {
+      warmCache.heatmap = data;
+    }
+    return data;
+  }
+  const data = await getActivityHeatmapAsync({
+    days: spanDays,
+    force: Boolean(force)
+  });
+  if (spanDays >= 365) {
+    warmCache.heatmap = data;
+  }
+  return data;
+}
+
+async function fetchAccountsQuotaPayload(force = false) {
+  const suffix = force ? '?force=1' : '';
+  const [bridgedQuota, bridgedAccounts] = await Promise.all([
+    callSidecarApi(`/api/quota${suffix}`, { timeoutMs: 4500 }),
+    callSidecarApi(`/api/accounts${suffix}`, { timeoutMs: 3000 })
+  ]);
+  if (bridgedQuota && bridgedAccounts && Array.isArray(bridgedAccounts.accounts)) {
+    const payload = {
+      quota: { ...bridgedQuota, viaSidecarBridge: true },
+      accounts: bridgedAccounts,
+      viaSidecarBridge: true
+    };
+    warmCache.accounts = payload;
+    return payload;
+  }
+
+  let quota = bridgedQuota?.available
+    ? { ...bridgedQuota, viaSidecarBridge: true }
+    : await fetchAccountQuota({ forceRefresh: Boolean(force) }).catch(err => ({
+        available: false,
+        error: err.message
+      }));
+  if (!quota?.available) {
+    const diskCached = readLiveQuotaCache();
+    if (diskCached) {
+      quota = diskCached;
+    }
+  }
+  const currentEmail = quota?.account?.email || '';
+  const accounts = listAccounts({ currentEmail });
+  accounts.weeklyTokenSummary = getCachedWeeklyTokenSummary();
+  const payload = { quota, accounts };
+  warmCache.accounts = payload;
+  return payload;
+}
+
+async function fetchUnlockStatusPayload(force = false) {
+  const bridged = await callSidecarApi(
+    `/api/context/unlock-status${force ? '?force=1' : ''}`,
+    { timeoutMs: 3500 }
+  );
+  if (bridged && 'desktop' in bridged && 'activePreset' in bridged) {
+    const data = { ...bridged, viaSidecarBridge: true };
+    warmCache.unlockStatus = data;
+    return data;
+  }
+  const data = await getOverallUnlockStatus({ forceRefresh: Boolean(force) });
+  warmCache.unlockStatus = data;
+  return data;
+}
+
+async function refreshWarmSnapshot() {
+  if (inFlightWarmup) return inFlightWarmup;
+  inFlightWarmup = (async () => {
+    try {
+      await new Promise(r => setImmediate(r));
+      try { readDashboardHtml(); } catch {}
+
+      const bootstrap = await callSidecarApi('/api/dashboard-bootstrap?wait=1&sessionLimit=60', {
+        timeoutMs: 9000
+      });
+      if (bootstrap && (bootstrap.heatmap || bootstrap.tasks || bootstrap.accounts || bootstrap.unlockStatus)) {
+        if (bootstrap.heatmap) warmCache.heatmap = { ...bootstrap.heatmap, viaSidecarBridge: true };
+        if (bootstrap.tasks) warmCache.tasks = { ...bootstrap.tasks, viaSidecarBridge: true };
+        if (bootstrap.accounts) warmCache.accounts = { ...bootstrap.accounts, viaSidecarBridge: true };
+        if (bootstrap.unlockStatus) warmCache.unlockStatus = { ...bootstrap.unlockStatus, viaSidecarBridge: true };
+        warmCache.updatedAt = Date.now();
+        return;
+      }
+
+      await fetchHeatmapPayload(365, false).catch(() => null);
+      await Promise.all([
+        fetchTasksPayload(60).catch(() => null),
+        fetchAccountsQuotaPayload(false).catch(() => null)
+      ]);
+      warmCache.updatedAt = Date.now();
+    } finally {
+      inFlightWarmup = null;
+    }
+  })();
+  return inFlightWarmup;
 }
 
 function toolOk(textSummary, structuredContent) {
@@ -238,45 +416,94 @@ async function handleToolCall(name, args = {}) {
     case 'open_context_dashboard': {
       const version = getLocalVersion();
       const preset = getSavedPreset();
-      const tasks = await getTaskMonitorData({ sessionLimit: 40 }).catch(() => null);
-      const summaryText = tasks
+      if (warmCache.updatedAt === 0 || (Date.now() - warmCache.updatedAt > 60000)) {
+        const quickBootstrap = await callSidecarApi('/api/dashboard-bootstrap?wait=0&sessionLimit=60', {
+          timeoutMs: 250
+        });
+        if (quickBootstrap && (quickBootstrap.heatmap || quickBootstrap.tasks || quickBootstrap.accounts || quickBootstrap.unlockStatus)) {
+          if (quickBootstrap.heatmap) warmCache.heatmap = { ...quickBootstrap.heatmap, viaSidecarBridge: true };
+          if (quickBootstrap.tasks) warmCache.tasks = { ...quickBootstrap.tasks, viaSidecarBridge: true };
+          if (quickBootstrap.accounts) warmCache.accounts = { ...quickBootstrap.accounts, viaSidecarBridge: true };
+          if (quickBootstrap.unlockStatus) warmCache.unlockStatus = { ...quickBootstrap.unlockStatus, viaSidecarBridge: true };
+          warmCache.updatedAt = Date.now();
+        }
+        if (!inFlightWarmup) {
+          refreshWarmSnapshot().catch(() => {});
+        }
+      }
+      const tasks = warmCache.tasks;
+      const summaryText = tasks?.counts
         ? `Context Inspector v${version} opened: ${tasks.counts.running} running task(s), ${tasks.counts.unread} unread completed conversation(s).`
         : `Context Inspector v${version} dashboard opened.`;
-      return toolOk(summaryText, {
+      const payload = {
         initialTab: args.tab || 'overview',
         version,
         preset,
-        tasks
-      });
+        tasks: tasks || null,
+        heatmap: warmCache.heatmap || null,
+        accounts: warmCache.accounts || null,
+        unlockStatus: warmCache.unlockStatus || null
+      };
+      if (payload.heatmap && Buffer.byteLength(JSON.stringify(payload), 'utf8') > 512 * 1024) {
+        payload.heatmap = null;
+      }
+      return toolOk(summaryText, payload);
     }
 
     case 'app_get_tasks': {
-      const limit = Math.max(1, Math.min(200, Number(args.sessionLimit) || 60));
-      const data = await getTaskMonitorData({ sessionLimit: limit });
+      const data = await fetchTasksPayload(args.sessionLimit || 60);
       return toolOk(`Tasks: ${data.counts.running} running, ${data.counts.unread} unread.`, data);
     }
 
     case 'app_mark_task_read': {
-      const result = args.all
-        ? markAllTasksRead(Array.isArray(args.items) ? args.items : [])
-        : markTaskRead(args.conversationId, args.updateTimeMs);
+      const reqBody = args.all
+        ? { all: true, items: Array.isArray(args.items) ? args.items : [] }
+        : { conversationId: args.conversationId, updateTimeMs: args.updateTimeMs };
+      let result = await callSidecarApi('/api/tasks/read', { method: 'POST', body: reqBody, timeoutMs: 3000 });
+      if (!result) {
+        result = args.all
+          ? markAllTasksRead(reqBody.items)
+          : markTaskRead(args.conversationId, args.updateTimeMs);
+      }
+      warmCache.tasks = null;
       return toolOk(result.success ? 'Marked read.' : (result.error || 'Failed'), result);
     }
 
-    case 'app_get_heatmap': {
-      const data = await getActivityHeatmapAsync({
-        days: Number(args.days) || 365,
-        force: Boolean(args.force)
+    case 'app_jump_conversation': {
+      const conversationId = typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
+      if (!conversationId || !/^[a-zA-Z0-9_-]+$/.test(conversationId)) {
+        return toolError('非法的会话 ID');
+      }
+      const bridged = await callSidecarApi('/api/ui-commands/jump-conversation', {
+        method: 'POST',
+        body: { conversationId },
+        timeoutMs: 2500
       });
+      const payload = bridged || { success: false, jumped: false, reason: 'sidecar_unreachable' };
+      return toolOk(payload.jumped ? 'Conversation switch dispatched.' : 'Sidecar jump fallback.', payload);
+    }
+
+    case 'app_get_heatmap': {
+      const data = await fetchHeatmapPayload(args.days || 365, args.force);
       return toolOk(`Heatmap loaded: ${data.summary.totalActiveDays} active days.`, data);
     }
 
     case 'app_get_global_tokens': {
-      const data = await analyzeGlobalTokensAsync(args.range || 'today', {
-        start: args.start || '',
-        end: args.end || '',
-        force: Boolean(args.force)
-      });
+      const range = args.range || 'today';
+      const start = args.start || '';
+      const end = args.end || '';
+      const force = Boolean(args.force);
+      const bridged = await callSidecarApi(
+        `/api/global-tokens?range=${encodeURIComponent(range)}&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}${force ? '&force=1' : ''}`,
+        { timeoutMs: force ? 12000 : 6000 }
+      );
+      if (bridged && bridged.totalTokens) {
+        return toolOk(`Global tokens (${bridged.range}): ${bridged.totalTokens.compact}`, {
+          ...bridged,
+          viaSidecarBridge: true
+        });
+      }
+      const data = await analyzeGlobalTokensAsync(range, { start, end, force });
       return toolOk(`Global tokens (${data.range}): ${data.totalTokens.compact}`, data);
     }
 
@@ -303,7 +530,13 @@ async function handleToolCall(name, args = {}) {
         resolvedId = transcriptPath.match(/brain[/\\]([^/\\]+)/)?.[1] || '';
       }
 
-      const data = await analyzeTranscript(transcriptPath, { conversationId: resolvedId });
+      let data = null;
+      const bridged = await callSidecarApi(`/api/context?conversationId=${encodeURIComponent(resolvedId)}`, { timeoutMs: 3500 });
+      if (bridged && bridged.overview) {
+        data = { ...bridged, viaSidecarBridge: true };
+      } else {
+        data = await analyzeTranscript(transcriptPath, { conversationId: resolvedId });
+      }
       const presetInfo = getSavedPreset();
       if (data?.overview) {
         data.overview.activePreset = presetInfo.preset;
@@ -320,21 +553,28 @@ async function handleToolCall(name, args = {}) {
     }
 
     case 'app_get_accounts_quota': {
-      const force = Boolean(args.force);
-      const quota = await fetchAccountQuota({ forceRefresh: force }).catch(err => ({
-        available: false,
-        error: err.message
-      }));
-      const currentEmail = quota?.account?.email || '';
-      const accounts = listAccounts({ currentEmail });
-      accounts.weeklyTokenSummary = getCachedWeeklyTokenSummary();
-      return toolOk(`Accounts loaded (${accounts.accounts.length}).`, { quota, accounts });
+      const payload = await fetchAccountsQuotaPayload(Boolean(args.force));
+      return toolOk(`Accounts loaded (${payload.accounts.accounts.length}).`, payload);
     }
 
     case 'app_account_action': {
       const action = String(args.action || '');
       if (action === 'capture') {
-        const quota = await fetchAccountQuota({ forceRefresh: true, autoCapture: false });
+        const bridgedCapture = await callSidecarApi('/api/accounts/capture', { method: 'POST', body: {}, timeoutMs: 6000 });
+        if (bridgedCapture && (bridgedCapture.captured || bridgedCapture.accounts)) {
+          const bridgedQuota = await callSidecarApi('/api/quota', { timeoutMs: 4000 });
+          const email = bridgedQuota?.account?.email || bridgedCapture?.currentEmail || '';
+          const accounts = listAccounts({ currentEmail: email });
+          accounts.weeklyTokenSummary = getCachedWeeklyTokenSummary();
+          warmCache.accounts = null;
+          return toolOk(bridgedCapture.captured ? 'Account captured.' : 'Capture failed', {
+            ...bridgedCapture,
+            accounts,
+            quota: bridgedQuota || null,
+            viaSidecarBridge: true
+          });
+        }
+        const quota = await fetchAccountQuota({ forceRefresh: true, autoCapture: false }).catch(() => null);
         if (!quota?.available || !quota?.account?.email) {
           return toolOk('Capture failed', {
             captured: false,
@@ -343,26 +583,45 @@ async function handleToolCall(name, args = {}) {
         }
         const captureStatus = await captureCurrentAccountSnapshotAsync(quota);
         const accounts = listAccounts({ currentEmail: quota.account.email });
+        warmCache.accounts = null;
         return toolOk('Account captured.', { ...captureStatus, accounts, quota });
       }
       if (action === 'switch') {
-        let quota = await Promise.race([
-          fetchAccountQuota({ forceRefresh: true, autoCapture: false }).catch(() => null),
-          new Promise(resolve => setTimeout(() => resolve(null), 2500))
-        ]);
-        if (!quota?.available) {
-          const cached = await fetchAccountQuota({ forceRefresh: false, autoCapture: false }).catch(() => null);
-          quota = cached?.available ? cached : null;
+        let result = await callSidecarApi('/api/accounts/switch', {
+          method: 'POST',
+          body: { accountId: args.accountId },
+          timeoutMs: 6000
+        });
+        if (!result) {
+          let quota = await Promise.race([
+            fetchAccountQuota({ forceRefresh: true, autoCapture: false }).catch(() => null),
+            new Promise(resolve => setTimeout(() => resolve(null), 2500))
+          ]);
+          if (!quota?.available) {
+            const cached = await fetchAccountQuota({ forceRefresh: false, autoCapture: false }).catch(() => null);
+            quota = cached?.available ? cached : (readLiveQuotaCache() || null);
+          }
+          result = await switchAccountAsync(args.accountId, { currentQuota: quota });
         }
-        const result = await switchAccountAsync(args.accountId, { currentQuota: quota });
+        warmCache.accounts = null;
         return toolOk(result.success ? 'Account switched.' : (result.error || 'Switch failed'), result);
       }
       if (action === 'alias') {
-        const result = await updateAccountAliasAsync(args.accountId, args.alias);
+        const result = (await callSidecarApi('/api/accounts/alias', {
+          method: 'POST',
+          body: { accountId: args.accountId, alias: args.alias },
+          timeoutMs: 3000
+        })) || await updateAccountAliasAsync(args.accountId, args.alias);
+        warmCache.accounts = null;
         return toolOk(result.success ? 'Alias updated.' : (result.error || 'Alias update failed'), result);
       }
       if (action === 'delete') {
-        const result = await deleteAccountAsync(args.accountId);
+        const result = (await callSidecarApi('/api/accounts/delete', {
+          method: 'POST',
+          body: { accountId: args.accountId },
+          timeoutMs: 3000
+        })) || await deleteAccountAsync(args.accountId);
+        warmCache.accounts = null;
         return toolOk(result.success ? 'Account deleted.' : (result.error || 'Delete failed'), result);
       }
       if (action === 'restart') {
@@ -375,19 +634,34 @@ async function handleToolCall(name, args = {}) {
     case 'app_unlock_action': {
       const action = String(args.action || 'status');
       if (action === 'status') {
-        const data = await getOverallUnlockStatus({ forceRefresh: Boolean(args.force) });
+        const data = await fetchUnlockStatusPayload(Boolean(args.force));
         return toolOk('Unlock status loaded.', data);
       }
       if (action === 'preset') {
-        const result = savePreset(args.preset || '512k');
+        const result = (await callSidecarApi('/api/context/preset', {
+          method: 'POST',
+          body: { preset: args.preset || '512k' },
+          timeoutMs: 3000
+        })) || savePreset(args.preset || '512k');
+        warmCache.unlockStatus = null;
         return toolOk('Preset saved.', result);
       }
       if (action === 'unlock') {
-        const result = await applyUnlock(args.target || 'desktop');
+        const result = (await callSidecarApi('/api/context/unlock', {
+          method: 'POST',
+          body: { target: args.target || 'desktop' },
+          timeoutMs: 15000
+        })) || await applyUnlock(args.target || 'desktop');
+        warmCache.unlockStatus = null;
         return toolOk(result.success ? 'Unlock applied.' : (result.message || 'Unlock failed'), result);
       }
       if (action === 'restore') {
-        const result = await restoreOriginal(args.target || 'desktop');
+        const result = (await callSidecarApi('/api/context/restore', {
+          method: 'POST',
+          body: { target: args.target || 'desktop' },
+          timeoutMs: 15000
+        })) || await restoreOriginal(args.target || 'desktop');
+        warmCache.unlockStatus = null;
         return toolOk(result.success ? 'Backup restored.' : (result.message || 'Restore failed'), result);
       }
       return toolError(`Unsupported unlock action: ${action}`);
@@ -396,7 +670,8 @@ async function handleToolCall(name, args = {}) {
     case 'app_update_action': {
       const action = String(args.action || 'check');
       if (action === 'check') {
-        const data = await checkForUpdates();
+        const bridged = await callSidecarApi(`/api/update/check${args.force ? '?force=1' : ''}`, { timeoutMs: 5000 });
+        const data = bridged?.currentVersion ? { ...bridged, viaSidecarBridge: true } : await checkForUpdates();
         return toolOk(`Current v${data.currentVersion}, latest v${data.latestVersion}`, data);
       }
       if (action === 'apply') {
@@ -463,6 +738,7 @@ async function handleMessage(msg) {
     }
 
     if (method === 'tools/call') {
+      lastToolActivityAt = Date.now();
       const result = await handleToolCall(params?.name, params?.arguments || {});
       sendResult(id, result);
       return;
@@ -477,9 +753,7 @@ async function handleMessage(msg) {
             description: 'Antigravity Context Inspector full-screen dashboard UI',
             mimeType: DASHBOARD_MIME,
             _meta: {
-              ui: {
-                prefersBorder: false
-              }
+              ui: DASHBOARD_UI_META
             }
           }
         ]
@@ -488,6 +762,7 @@ async function handleMessage(msg) {
     }
 
     if (method === 'resources/read') {
+      lastToolActivityAt = Date.now();
       const uri = params?.uri;
       if (uri !== DASHBOARD_URI) {
         sendError(id, -32602, `Unknown resource URI: ${uri}`);
@@ -501,9 +776,7 @@ async function handleMessage(msg) {
             mimeType: DASHBOARD_MIME,
             text: html,
             _meta: {
-              ui: {
-                prefersBorder: false
-              }
+              ui: DASHBOARD_UI_META
             }
           }
         ]
@@ -540,6 +813,21 @@ rl.on('line', (line) => {
 });
 
 const warmupTimer = setTimeout(() => {
-  warmupGlobalTokenIndex().catch(() => {});
-}, 800);
+  refreshWarmSnapshot().catch(() => {});
+}, 600);
 warmupTimer.unref();
+
+// Refresh warm cache only while the dashboard has been active recently (zero idle polling)
+const warmRefreshInterval = setInterval(() => {
+  if (lastToolActivityAt > 0 && Date.now() - lastToolActivityAt < 5 * 60 * 1000) {
+    refreshWarmSnapshot().catch(() => {});
+  }
+}, 180000);
+warmRefreshInterval.unref();
+
+const flushOnExit = () => {
+  try { flushDiskTokenIndexSync(); } catch {}
+};
+process.on('exit', flushOnExit);
+process.on('SIGINT', () => { flushOnExit(); process.exit(0); });
+process.on('SIGTERM', () => { flushOnExit(); process.exit(0); });

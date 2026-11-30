@@ -7,13 +7,14 @@ import {
 // ============================================================================
 // App State & MCP Bridge (max 3 concurrent tool calls to stay under host cap 4)
 // ============================================================================
-const app = new App({ name: 'agy-context-dashboard', version: '26.3.2' }, {});
+const PLUGIN_VERSION = '__AGY_PLUGIN_VERSION__';
+const app = new App({ name: 'agy-context-dashboard', version: PLUGIN_VERSION }, {});
 
 const state = {
   activeNav: 'overview',
   sidebarCollapsed: false,
   connected: false,
-  version: '--',
+  version: PLUGIN_VERSION,
   tasks: null,
   heatmap: null,
   analytics: null,
@@ -26,6 +27,7 @@ const state = {
   updateStatus: null,
   editingAliasId: null,
   confirmDeleteId: null,
+  confirmDeleteTimer: null,
   searchQuery: ''
 };
 
@@ -33,6 +35,11 @@ let sessionReqSeq = 0;
 let analyticsReqSeq = 0;
 let tasksPolling = false;
 let accountsPolling = false;
+let heatmapCellByDate = new Map();
+let lastTasksRenderSig = '';
+let lastTasksRenderAt = 0;
+let lastSessionsRenderSig = '';
+let lastSessionsRenderAt = 0;
 
 let inflight = 0;
 const callQueue = [];
@@ -43,6 +50,13 @@ const CHART_COLORS = [
   'var(--chart-3)',
   'var(--chart-4)',
   'var(--chart-5)'
+];
+
+const BAR_COLORS = [
+  'var(--bar-1)',
+  'var(--bar-2)',
+  'var(--bar-3)',
+  'var(--bar-4)'
 ];
 
 function runQueued(fn) {
@@ -138,25 +152,50 @@ function fmtResetShort(iso) {
   return `${d}d${hr % 24 ? `${hr % 24}h` : ''}`;
 }
 
-function quotaColor(pct) {
-  if (typeof pct !== 'number') return 'var(--muted-foreground)';
-  if (pct <= 15) return 'var(--status-crit)';
-  if (pct <= 40) return 'var(--status-warn)';
-  return 'var(--status-ok)';
+function quotaStatus(pct) {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return 'muted';
+  if (pct >= 60) return 'high';
+  if (pct >= 30) return 'mid';
+  if (pct > 0) return 'low';
+  return 'empty';
+}
+
+const SPINNER_SVG = '<svg class="icon spinner" data-slot="spinner" data-icon="inline-start" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+
+async function withButtonLoading(btn, loadingText, fn) {
+  if (!btn) return fn();
+  const prevHtml = btn.innerHTML;
+  const prevDisabled = btn.disabled;
+  btn.disabled = true;
+  btn.innerHTML = `${SPINNER_SVG}<span>${esc(loadingText)}</span>`;
+  try {
+    return await fn();
+  } finally {
+    btn.disabled = prevDisabled;
+    btn.innerHTML = prevHtml;
+  }
 }
 
 function updateSyncClock() {
   $('topbar-sync-time').textContent = `同步于 ${new Date().toTimeString().slice(0, 8)}`;
 }
 
-function renderEmptyState(title, desc = '', iconPath = '<circle cx="12" cy="12" r="9"/><path d="M9 12h6"/>') {
+function renderEmptyState(
+  title,
+  desc = '',
+  iconPath = '<circle cx="12" cy="12" r="9"/><path d="M9 12h6"/>',
+  { compact = false, actionHtml = '' } = {}
+) {
   return `
-    <div class="empty-state">
-      <div class="empty-icon-wrap" aria-hidden="true">
-        <svg class="icon" viewBox="0 0 24 24">${iconPath}</svg>
+    <div class="empty${compact ? ' empty-compact' : ''}" data-slot="empty">
+      <div class="empty-header" data-slot="empty-header">
+        <div class="empty-media" data-slot="empty-media" data-variant="icon" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24">${iconPath}</svg>
+        </div>
+        <div class="empty-title" data-slot="empty-title">${esc(title)}</div>
+        ${desc ? `<div class="empty-description" data-slot="empty-description">${esc(desc)}</div>` : ''}
       </div>
-      <div class="empty-title">${esc(title)}</div>
-      ${desc ? `<div>${esc(desc)}</div>` : ''}
+      ${actionHtml ? `<div class="empty-content" data-slot="empty-content">${actionHtml}</div>` : ''}
     </div>
   `;
 }
@@ -165,10 +204,10 @@ let toastTimer = null;
 function showToast(msg, type = 'info') {
   const el = $('toast');
   const iconMap = {
-    ok: '<svg class="icon icon-sm" style="color:var(--status-ok);" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/></svg>',
-    warn: '<svg class="icon icon-sm" style="color:var(--status-warn);" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>',
-    error: '<svg class="icon icon-sm" style="color:var(--destructive);" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
-    info: '<svg class="icon icon-sm text-muted" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>'
+    ok: '<svg class="icon icon-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/></svg>',
+    warn: '<svg class="icon icon-warn" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>',
+    error: '<svg class="icon icon-crit" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+    info: '<svg class="icon text-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>'
   };
   el.innerHTML = `${iconMap[type] || iconMap.info}<span>${esc(msg)}</span>`;
   el.classList.add('visible');
@@ -176,10 +215,33 @@ function showToast(msg, type = 'info') {
   toastTimer = setTimeout(() => el.classList.remove('visible'), 3000);
 }
 
-function showFloatingTip(anchorEl, text) {
-  if (!text) return;
+function renderChartTipHtml(data) {
+  const rows = Array.isArray(data?.rows) ? data.rows : [];
+  const rowsHtml = rows.map((r) => `
+    <div class="chart-tip-row">
+      <span class="chart-tip-key">
+        ${r.color ? `<span class="chart-tip-dot" style="background:${esc(r.color)};"></span>` : ''}
+        <span>${esc(r.label)}</span>
+      </span>
+      <span class="chart-tip-val mono">${esc(r.value)}</span>
+    </div>
+  `).join('');
+  return `
+    <div class="chart-tip">
+      ${data?.title ? `<div class="chart-tip-title">${esc(data.title)}</div>` : ''}
+      ${rowsHtml ? `<div class="chart-tip-rows">${rowsHtml}</div>` : ''}
+    </div>
+  `;
+}
+
+function showFloatingTip(anchorEl, content, { html = false } = {}) {
+  if (!content) return;
   const tip = $('floating-tip');
-  tip.textContent = text;
+  if (html) {
+    tip.innerHTML = content;
+  } else {
+    tip.textContent = content;
+  }
   tip.classList.add('visible');
   const rect = anchorEl.getBoundingClientRect();
   const tw = tip.offsetWidth || 180;
@@ -190,6 +252,49 @@ function showFloatingTip(anchorEl, text) {
   if (top < 8) top = Math.min(window.innerHeight - th - 8, rect.bottom + 8);
   tip.style.left = `${Math.round(left)}px`;
   tip.style.top = `${Math.round(top)}px`;
+}
+
+function showTipForElement(el) {
+  if (!el) return;
+  if (el.dataset.heatTip === '1' && el.dataset.date) {
+    const c = heatmapCellByDate.get(el.dataset.date);
+    if (c) {
+      const tipData = c.totalTokens > 0
+        ? {
+            title: c.date,
+            rows: [
+              { label: '总计', value: `${fmtCompact(c.totalTokens)} tokens`, color: `var(--heat-${Math.max(1, c.level || 1)})` },
+              { label: '输入 / 输出', value: `${fmtCompact(c.inputTokens)} / ${fmtCompact(c.outputTokens)}` },
+              { label: '请求 / 费用', value: `${c.requests} 次 · $${c.cost.toFixed(2)}` }
+            ]
+          }
+        : {
+            title: c.date,
+            rows: [{ label: '活跃记录', value: '无调用', color: 'var(--heat-0)' }]
+          };
+      showFloatingTip(el, renderChartTipHtml(tipData), { html: true });
+      return;
+    }
+  }
+  if (el.dataset.tipJson) {
+    try {
+      const data = JSON.parse(el.dataset.tipJson);
+      showFloatingTip(el, renderChartTipHtml(data), { html: true });
+      return;
+    } catch {}
+  }
+  if (el.dataset.tip) {
+    showFloatingTip(el, el.dataset.tip);
+    return;
+  }
+  const railBtn = el.closest?.('[data-nav-label]');
+  if (railBtn && (state.sidebarCollapsed || window.innerWidth <= 860)) {
+    const label = railBtn.dataset.navLabel;
+    const badge = railBtn.querySelector('.rail-badge:not([hidden]), .rail-dot-badge:not([hidden])');
+    const badgeText = badge?.textContent?.trim() || badge?.getAttribute('aria-label')?.trim() || '';
+    const txt = badgeText ? `${label} (${badgeText})` : label;
+    showFloatingTip(railBtn, txt);
+  }
 }
 
 function hideFloatingTip() {
@@ -266,7 +371,10 @@ function applyHostContext(ctx) {
     document.documentElement.style.colorScheme = ctx.theme;
   }
   if (ctx.styles?.variables) {
-    applyHostStyleVariables(ctx.styles.variables);
+    const vars = { ...ctx.styles.variables };
+    delete vars['--font-sans'];
+    delete vars['--font-mono'];
+    applyHostStyleVariables(vars);
   }
 }
 
@@ -295,7 +403,8 @@ function switchNav(navId, { skipLoad = false } = {}) {
   }
   $('topbar-group').textContent = NAV_META[navId].group;
   $('topbar-title').textContent = NAV_META[navId].title;
-  $('topbar-sub').textContent = NAV_META[navId].sub;
+  const topInfo = $('topbar-info');
+  if (topInfo) topInfo.dataset.tip = NAV_META[navId].sub;
 
   if (skipLoad) return;
 
@@ -359,55 +468,75 @@ function renderHeatmapView(data) {
     : peakInfo;
 
   $('ov-db-meta').textContent = `已聚合 ${s.databasesScanned} 个会话库`;
-  $('heatmap-range-sub').textContent = `${data.startDate} ~ ${data.endDate} · 点击任意有记录日期查看当天分时明细`;
+  $('heatmap-range-sub').textContent = `${data.startDate} ~ ${data.endDate}`;
 
   // Render Heatmap Grid & Month labels
+  const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const grid = $('heatmap-grid');
   const monthsBar = $('heatmap-months');
   const cells = data.cells || [];
   const totalWeeks = Math.ceil(cells.length / 7);
   const monthLabels = new Array(totalWeeks).fill('');
   let lastMonth = '';
+  let lastLabeledWeek = -1;
   for (let w = 0; w < totalWeeks; w++) {
     const firstCell = cells[w * 7];
     if (firstCell?.date) {
       const m = firstCell.date.slice(0, 7);
       if (m !== lastMonth) {
-        monthLabels[w] = `${Number(firstCell.date.slice(5, 7))}月`;
+        const isTooCloseToNext = w === 0 && (
+          (cells[7]?.date && cells[7].date.slice(0, 7) !== m) ||
+          (cells[14]?.date && cells[14].date.slice(0, 7) !== m)
+        );
+        if (!isTooCloseToNext && (lastLabeledWeek < 0 || w - lastLabeledWeek >= 3)) {
+          monthLabels[w] = MONTH_SHORT[Number(firstCell.date.slice(5, 7)) - 1] || '';
+          lastLabeledWeek = w;
+        }
         lastMonth = m;
       }
     }
   }
   monthsBar.innerHTML = monthLabels.map(lbl => `<span>${esc(lbl)}</span>`).join('');
 
+  heatmapCellByDate = new Map();
   grid.innerHTML = cells.map(c => {
-    const tip = c.totalTokens > 0
-      ? `${c.date}\n总计: ${fmtCompact(c.totalTokens)} tokens\n输入: ${fmtCompact(c.inputTokens)} · 输出: ${fmtCompact(c.outputTokens)}\n请求: ${c.requests} 次 · 费用: $${c.cost.toFixed(2)}`
-      : `${c.date}\n无记录`;
+    heatmapCellByDate.set(c.date, c);
     const cls = c.inSpan ? 'heat-cell' : 'heat-cell out-span';
-    return `<button type="button" class="${cls}" data-level="${c.level}" data-date="${esc(c.date)}" data-has-data="${c.totalTokens > 0 ? '1' : '0'}" data-tip="${esc(tip)}" aria-label="${esc(c.date)} ${fmtCompact(c.totalTokens)} tokens"></button>`;
+    return `<button type="button" class="${cls}" data-level="${c.level}" data-date="${esc(c.date)}" data-has-data="${c.totalTokens > 0 ? '1' : '0'}" data-heat-tip="1" aria-label="${esc(c.date)} ${fmtCompact(c.totalTokens)} tokens"></button>`;
   }).join('');
 
-  // Render Monthly Trend Bars
+  // Render Monthly Trend Bars + Y-Axis
   const monthly = data.monthlyTrend || [];
   const mBars = $('ov-monthly-bars');
   const mAxis = $('ov-monthly-axis');
+  const mYaxis = $('ov-monthly-yaxis');
   if (monthly.length === 0) {
-    mBars.innerHTML = `<div class="flex-1">${renderEmptyState('暂无月度消耗数据', '在会话中使用模型后将自动统计')}</div>`;
+    mBars.innerHTML = `<div class="flex-1">${renderEmptyState('暂无月度消耗数据', '在会话中使用模型后将自动统计', undefined, { compact: true })}</div>`;
     mAxis.innerHTML = '';
+    if (mYaxis) mYaxis.innerHTML = '<span>--</span><span>--</span><span>0</span>';
   } else {
     const maxTok = Math.max(1, ...monthly.map(m => m.totalTokens));
+    if (mYaxis) {
+      mYaxis.innerHTML = `<span>${esc(fmtCompact(maxTok))}</span><span>${esc(fmtCompact(maxTok / 2))}</span><span>0</span>`;
+    }
     mBars.innerHTML = monthly.map(m => {
       const pct = Math.max(4, Math.round((m.totalTokens / maxTok) * 100));
-      const tip = `${m.month}\n总计: ${m.compact} tokens\n请求: ${m.requests} 次 · 费用: $${m.cost.toFixed(2)}`;
-      return `<div class="hist-bar" style="height:${pct}%;" data-tip="${esc(tip)}"></div>`;
+      const tipJson = JSON.stringify({
+        title: m.month,
+        rows: [
+          { label: '总用量', value: `${m.compact} tokens`, color: 'var(--primary)' },
+          { label: '生成请求', value: `${m.requests} 次` },
+          { label: '预估费用', value: `$${m.cost.toFixed(2)}` }
+        ]
+      });
+      return `<div class="hist-bar" style="height:${pct}%;" data-tip-json="${esc(tipJson)}"></div>`;
     }).join('');
     mAxis.innerHTML = monthly.map(m => `<span>${esc(m.month.slice(2))}</span>`).join('');
   }
 
   // Render Top Models
   const topEl = $('ov-top-models-list');
-  const topModels = data.topModels || [];
+  const topModels = (data.topModels || []).slice(0, 5);
   if (topModels.length === 0) {
     topEl.innerHTML = renderEmptyState('暂无模型记录', '过去 365 天未检测到模型调用');
   } else {
@@ -451,14 +580,38 @@ async function loadTasks(force = false) {
 
 function renderStepRow(s) {
   const iconMap = {
-    done: '<svg class="icon icon-xs" style="color:var(--status-ok);" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
-    in_progress: '<svg class="icon icon-xs" style="color:var(--foreground);" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>',
-    pending: '<svg class="icon icon-xs" style="opacity:0.45;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>',
-    skipped: '<svg class="icon icon-xs" style="opacity:0.45;" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
-    failed: '<svg class="icon icon-xs" style="color:var(--destructive);" viewBox="0 0 24 24"><path d="m18 6-12 12"/><path d="m6 6 12 12"/></svg>'
+    done: '<svg class="icon icon-xs icon-ok" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
+    in_progress: '<svg class="icon icon-xs icon-fg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>',
+    pending: '<svg class="icon icon-xs icon-dim" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>',
+    skipped: '<svg class="icon icon-xs icon-dim" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
+    failed: '<svg class="icon icon-xs icon-crit" viewBox="0 0 24 24"><path d="m18 6-12 12"/><path d="m6 6 12 12"/></svg>'
   };
   const icon = iconMap[s.status] || iconMap.pending;
   return `<li class="step-row ${esc(s.status)}"><span class="step-mark" aria-hidden="true">${icon}</span><span class="truncate">${esc(s.title)}</span></li>`;
+}
+
+function buildTaskCostBadgeHtml(task) {
+  if (!task?.estimatedCostFormatted) return '';
+  const detail = task.costDetail;
+  let tipAttr = `data-tip="当前会话预估 API 费用"`;
+  if (detail && typeof detail.total === 'number') {
+    const rows = [
+      { label: '预估总计', value: `${fmtUsdDetail(detail.total)}${detail.requestCount ? ` (${detail.requestCount}次)` : ''}` },
+      { label: '输入费用', value: fmtUsdDetail(detail.inputCost) },
+      { label: '缓存读取', value: fmtUsdDetail(detail.cachedCost) },
+      { label: '输出费用', value: fmtUsdDetail(detail.outputCost) }
+    ];
+    if (detail.cacheSaved > 0) {
+      rows.push({ label: '缓存节省', value: fmtUsdDetail(detail.cacheSaved) });
+    }
+    if (Array.isArray(detail.byModel) && detail.byModel.length > 0) {
+      for (const m of detail.byModel.slice(0, 3)) {
+        rows.push({ label: m.model, value: fmtUsdDetail(m.cost) });
+      }
+    }
+    tipAttr = `data-tip-json="${esc(JSON.stringify({ title: '会话预估 API 费用', rows }))}"`;
+  }
+  return `<span class="badge badge-secondary mono task-cost-badge shrink-0" data-slot="badge" ${tipAttr}>${esc(task.estimatedCostFormatted)}</span>`;
 }
 
 function renderTaskCard(task, isRunning) {
@@ -479,10 +632,10 @@ function renderTaskCard(task, isRunning) {
       <div class="stack gap-2">
         <div class="row-between text-xs text-muted">
           <span>执行步骤</span>
-          <span class="mono font-semibold" style="color:var(--foreground);">${p.stepsDone}/${p.stepsTotal} · ${pct}%</span>
+          <span class="mono font-semibold step-done-summary">${p.stepsDone}/${p.stepsTotal} · ${pct}%</span>
         </div>
         <div class="progress-track">
-          <div class="progress-fill" style="width:${pct}%;background:${isRunning ? 'var(--status-ok)' : 'var(--status-warn)'};"></div>
+          <div class="progress-fill" style="width:${pct}%;"></div>
         </div>
         <ul class="steps-list">${p.steps.map(renderStepRow).join('')}</ul>
       </div>
@@ -492,14 +645,18 @@ function renderTaskCard(task, isRunning) {
       : (task.summary ? `<div class="text-xs text-muted">${esc(task.summary)}</div>` : ''));
 
   const focusHtml = p.focus
-    ? `<div class="task-focus-pill"><span class="dot ${isRunning ? 'pulse' : 'warn'}"></span><span class="truncate">${esc(p.focus)}</span></div>`
+    ? `<div class="task-focus-pill"><span class="dot ${isRunning ? 'pulse' : 'done'}"></span><span class="truncate">${esc(p.focus)}</span></div>`
     : '';
+  const costBadgeHtml = buildTaskCostBadgeHtml(task);
 
   return `
     <article class="task-card" data-conv-id="${esc(task.id)}">
       <div class="task-card-head">
         <h3 class="task-title" data-open-session="${esc(task.id)}" title="点击查看完整上下文诊断">${esc(task.title)}</h3>
-        <span class="badge shrink-0 ${isRunning ? 'badge-ok' : 'badge-warn'}">${isRunning ? '运行中' : '未读'}</span>
+        <div class="task-head-badges">
+          ${costBadgeHtml}
+          <span class="badge shrink-0 ${isRunning ? 'badge-running' : 'badge-done'}">${isRunning ? '运行中' : '未读'}</span>
+        </div>
       </div>
 
       <div class="task-meta-line mono">
@@ -512,55 +669,80 @@ function renderTaskCard(task, isRunning) {
 
       <div class="task-actions">
         <div class="row-wrap gap-2">
-          <button type="button" class="btn btn-sm btn-primary" data-jump-conv="${esc(task.id)}" data-jump-title="${esc(task.title)}">定位会话</button>
-          <button type="button" class="btn btn-sm" data-open-session="${esc(task.id)}">上下文诊断</button>
+          <button type="button" class="btn btn-primary btn-sm" data-slot="button" data-variant="default" data-size="sm" data-jump-conv="${esc(task.id)}" data-jump-title="${esc(task.title)}">跳转会话</button>
+          <button type="button" class="btn btn-outline btn-sm" data-slot="button" data-variant="outline" data-size="sm" data-open-session="${esc(task.id)}">上下文诊断</button>
         </div>
-        ${!isRunning ? `<button type="button" class="btn btn-ghost btn-sm" data-mark-read="${esc(task.id)}" data-update-ms="${task.updateTimeMs}">标为已读</button>` : ''}
+        ${!isRunning ? `<button type="button" class="btn btn-ghost btn-sm" data-slot="button" data-variant="ghost" data-size="sm" data-mark-read="${esc(task.id)}" data-update-ms="${task.updateTimeMs}">标为已读</button>` : ''}
       </div>
     </article>
   `;
+}
+
+function buildTasksRenderSignature(running, unread) {
+  const summarize = (arr) => arr.map(t => {
+    const p = t.progress || {};
+    return `${t.id}:${t.updateTimeMs || 0}:${t.stepCount || 0}:${t.estimatedCostFormatted || ''}:${t.subagentRunning || 0}/${t.subagentTotal || 0}:${p.focus || ''}:${p.stepsDone || 0}/${p.stepsTotal || 0}:${p.latestActivity || ''}`;
+  }).join('|');
+  return `${running.length}#${unread.length}#${summarize(running)}##${summarize(unread)}`;
 }
 
 function renderTasksViews(data) {
   const running = data.running || [];
   const unread = data.unread || [];
   const totalMonitored = running.length + unread.length;
+  const sig = buildTasksRenderSignature(running, unread);
+  const now = Date.now();
+  // Skip redundant full-DOM innerHTML rebuilds during idle 5s polls when no task is running and nothing changed
+  if (running.length === 0 && sig === lastTasksRenderSig && (now - lastTasksRenderAt < 60000)) {
+    renderSessionsList();
+    return;
+  }
+  lastTasksRenderSig = sig;
+  lastTasksRenderAt = now;
 
   // Update Left Nav Badge
   const badge = $('nav-tasks-badge');
   if (totalMonitored > 0) {
     badge.hidden = false;
     badge.textContent = String(totalMonitored);
-    badge.className = running.length > 0 ? 'rail-badge ok' : 'rail-badge warn';
+    badge.className = running.length > 0 ? 'rail-badge running' : 'rail-badge done';
   } else {
     badge.hidden = true;
   }
 
   // Update Overview Collapsible Live Banner
   const ovDot = $('ov-live-dot');
-  ovDot.className = running.length > 0 ? 'dot pulse' : (unread.length > 0 ? 'dot warn' : 'dot');
+  ovDot.className = running.length > 0 ? 'dot pulse' : (unread.length > 0 ? 'dot done' : 'dot');
   const ovCounts = $('ov-live-counts');
   ovCounts.textContent = totalMonitored > 0
     ? `运行中 ${running.length} · 待查收 ${unread.length}`
     : '暂无活跃后台任务';
-  ovCounts.className = running.length > 0 ? 'badge badge-ok' : (unread.length > 0 ? 'badge badge-warn' : 'badge');
+  ovCounts.className = running.length > 0 ? 'badge badge-running' : (unread.length > 0 ? 'badge badge-done' : 'badge');
 
   const ovCards = $('ov-live-cards');
-  const combined = [...running, ...unread].slice(0, 4);
+  const combined = [...running, ...unread].slice(0, 3);
+  ovCards.hidden = false;
   if (combined.length === 0) {
-    ovCards.hidden = true;
-    ovCards.innerHTML = '';
+    ovCards.innerHTML = renderEmptyState(
+      '暂无活跃任务',
+      '当前没有运行中或待查收的会话',
+      '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+      { compact: true }
+    );
   } else {
-    ovCards.hidden = false;
     ovCards.innerHTML = combined.map(t => {
       const p = t.progress || {};
       const isRun = t.category === 'running';
       const pct = p.stepsTotal > 0 ? `${p.stepsDone}/${p.stepsTotal}` : `${t.stepCount || 0} steps`;
+      const costBadge = buildTaskCostBadgeHtml(t);
       return `
         <button type="button" class="live-mini-card" data-open-session="${esc(t.id)}">
           <div class="row-between gap-2">
             <span class="font-semibold text-sm truncate">${esc(t.title)}</span>
-            <span class="badge shrink-0 ${isRun ? 'badge-ok' : 'badge-warn'}">${isRun ? '运行中' : '未读'}</span>
+            <span class="task-head-badges">
+              ${costBadge}
+              <span class="badge shrink-0 ${isRun ? 'badge-running' : 'badge-done'}">${isRun ? '运行中' : '未读'}</span>
+            </span>
           </div>
           <div class="text-xs text-muted truncate">${esc(p.focus || p.latestActivity || t.summary || '--')}</div>
           <div class="row-between mono text-xs text-muted">
@@ -591,10 +773,36 @@ function renderTasksViews(data) {
 }
 
 async function tryJumpToConversation(convId, title) {
-  const copied = await copyText(title || convId);
-  showToast(copied
-    ? `已复制标题「${(title || convId).slice(0, 24)}」，按 Ctrl+K 粘贴直达`
-    : `会话 ID: ${convId}`, copied ? 'ok' : 'info');
+  if (!convId) return;
+  const label = title ? `「${title}」` : convId.slice(0, 8);
+  try {
+    const res = await callTool('app_jump_conversation', { conversationId: convId });
+    if (res?.jumped) {
+      showToast(`已跳转至会话 ${label}`, 'ok');
+      return;
+    }
+    const convUrl = `conversation://${convId}`;
+    const copied = await copyText(convUrl);
+    if (res?.queued) {
+      showToast(
+        copied
+          ? '暂未检测到展开的右侧 Context Usage 面板，已复制链接并暂存跳转（打开右侧面板即可自动跳转）'
+          : '暂未检测到展开的右侧 Context Usage 面板，已暂存跳转指令',
+        'warn'
+      );
+    } else {
+      showToast(
+        copied
+          ? `未连接到右侧面板中继，已复制会话链接（${convId.slice(0, 8)}）`
+          : `[${title || convId}](${convUrl})`,
+        copied ? 'warn' : 'info'
+      );
+    }
+  } catch {
+    const convUrl = `conversation://${convId}`;
+    const copied = await copyText(convUrl);
+    showToast(copied ? `已复制会话链接（${convId.slice(0, 8)}）` : convUrl, copied ? 'warn' : 'info');
+  }
 }
 
 // ============================================================================
@@ -619,10 +827,36 @@ async function loadAnalytics(force = false) {
   }
 }
 
+function updateCustomRangeButtonLabel() {
+  const lbl = $('an-custom-range-label');
+  if (!lbl) return;
+  if (state.analyticsRange === 'custom' && state.analyticsStart && state.analyticsEnd) {
+    const short = (s) => {
+      const p = String(s || '').split('-');
+      return p.length === 3 ? `${p[1]}/${p[2]}` : s;
+    };
+    lbl.textContent = state.analyticsStart === state.analyticsEnd
+      ? short(state.analyticsStart)
+      : `${short(state.analyticsStart)}–${short(state.analyticsEnd)}`;
+  } else {
+    lbl.textContent = '自定义范围';
+  }
+}
+
 function renderAnalytics(d) {
-  $('an-range-badge').textContent = `${d.rangeLabel || d.range} · ${d.startDate} ~ ${d.endDate}`;
-  $('an-start-date').value = d.startDate || '';
-  $('an-end-date').value = d.endDate || '';
+  const dateSpan = d.startDate && d.endDate
+    ? (d.startDate === d.endDate ? d.startDate : `${d.startDate} ~ ${d.endDate}`)
+    : '';
+  const rawLbl = String(d.rangeLabel || '').trim();
+  const cleanLbl = !rawLbl || rawLbl === dateSpan || rawLbl.includes('~')
+    ? (dateSpan || rawLbl || d.range || '--')
+    : (dateSpan ? `${rawLbl} · ${dateSpan}` : rawLbl);
+  $('an-range-badge').textContent = cleanLbl;
+  if (d.startDate && d.endDate && state.analyticsRange === 'custom') {
+    state.analyticsStart = d.startDate;
+    state.analyticsEnd = d.endDate;
+  }
+  updateCustomRangeButtonLabel();
 
   $('an-total').textContent = d.totalTokens?.compact ?? '--';
   $('an-total-full').textContent = d.totalTokens?.full ?? '--';
@@ -649,6 +883,7 @@ function renderAnalytics(d) {
 
   const barsEl = $('an-hist-bars');
   const axisEl = $('an-hist-axis');
+  const yAxisEl = $('an-hist-yaxis');
   const maxVal = Math.max(1, ...buckets.map(b => b.rawTotal || 0));
   const activeIdx = chart.defaultActiveIndex ?? Math.max(0, buckets.length - 1);
 
@@ -665,8 +900,12 @@ function renderAnalytics(d) {
   if (buckets.length === 0) {
     barsEl.innerHTML = `<div class="flex-1">${renderEmptyState('当前周期暂无生成记录', '尝试切换其他统计时间范围')}</div>`;
     axisEl.innerHTML = '';
+    if (yAxisEl) yAxisEl.innerHTML = '<span>--</span><span>--</span><span>0</span>';
     setBucketHeader({ time: '--', compactTotal: '--', inputCompact: '--', outputCompact: '--', cacheCompact: '--', cost: '$--' });
   } else {
+    if (yAxisEl) {
+      yAxisEl.innerHTML = `<span>${esc(fmtCompact(maxVal))}</span><span>${esc(fmtCompact(maxVal / 2))}</span><span>0</span>`;
+    }
     barsEl.innerHTML = buckets.map((b, i) => {
       const h = b.rawTotal > 0 ? Math.max(4, Math.round((b.rawTotal / maxVal) * 100)) : 2;
       return `<div class="hist-bar ${i === activeIdx ? 'active' : ''}" data-bidx="${i}" style="height:${h}%;"></div>`;
@@ -712,7 +951,7 @@ function renderAnalytics(d) {
   const legendEl = $('an-donut-legend');
   if (totalCost <= 0) {
     donutSvg.innerHTML = '<circle cx="60" cy="60" r="44" fill="none" stroke="var(--chart-track)" stroke-width="14"/>';
-    legendEl.innerHTML = renderEmptyState('暂无计费明细');
+    legendEl.innerHTML = renderEmptyState('暂无计费明细', '', undefined, { compact: true });
   } else {
     const r = 44;
     const circ = 2 * Math.PI * r;
@@ -745,7 +984,7 @@ function renderAnalytics(d) {
   const maxModelTok = Math.max(1, ...models.map(m => m.rawTotal || 0));
   const tbody = $('an-model-tbody');
   if (models.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted-foreground);padding:24px;">当前时间范围内暂无模型明细</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-table-cell">${renderEmptyState('当前时间范围内暂无模型明细', '尝试切换其他统计时间范围或自定义日期', undefined, { compact: true })}</td></tr>`;
     return;
   }
   tbody.innerHTML = models.map(m => {
@@ -758,7 +997,7 @@ function renderAnalytics(d) {
       <tr>
         <td data-value="${esc(mName)}">
           <div class="table-model-cell">
-            <span class="truncate font-medium" style="font-family:var(--font-sans);">${esc(mName)}</span>
+            <span class="truncate font-medium model-name-sans">${esc(mName)}</span>
             <span class="table-inline-bar" aria-hidden="true"><span style="width:${shareW}%;"></span></span>
           </div>
         </td>
@@ -837,16 +1076,18 @@ async function loadAccounts(force = false) {
 function renderQuotaWindowBar(label, win, fallbackHint = '') {
   if (!win || typeof win.remainingPercent !== 'number') {
     if (!fallbackHint) return '';
-    return `<div class="quota-row mono"><span class="text-muted">${esc(label)}</span><span class="text-muted text-xs">${esc(fallbackHint)}</span><span></span></div>`;
+    return `<div class="quota-row mono"><span class="text-muted">${esc(label)}</span><span class="text-muted text-xs">${esc(fallbackHint)}</span><span></span><span></span></div>`;
   }
   const pct = win.isEstimatedReset ? (win.cappedByWeekly ? 0 : 100) : (typeof win.effectivePercent === 'number' ? win.effectivePercent : win.remainingPercent);
   const clamped = Math.max(0, Math.min(100, pct));
-  const reset = pct < 100 && win.resetTime ? fmtResetShort(win.resetTime) : (win.isEstimatedReset ? '↻' : '');
+  const reset = pct < 100 && win.resetTime ? fmtResetShort(win.resetTime) : (win.isEstimatedReset ? '已重置' : '');
+  const resetTip = reset ? (reset === '已重置' ? '配额窗口已到重置时间' : `预计 ${reset} 后重置`) : '';
   return `
     <div class="quota-row mono">
-      <span class="text-muted truncate">${esc(label)} ${reset ? `<span style="opacity:0.75;">${esc(reset)}</span>` : ''}</span>
-      <div class="progress-track"><div class="progress-fill" style="width:${clamped}%;background:${quotaColor(pct)};"></div></div>
-      <span style="text-align:right;font-weight:600;">${pct}%</span>
+      <span class="text-muted truncate">${esc(label)}</span>
+      <div class="progress-track"><div class="progress-fill" data-status="${quotaStatus(pct)}" style="width:${clamped}%;"></div></div>
+      ${reset ? `<span class="quota-reset" data-tip="${esc(resetTip)}">${esc(reset)}</span>` : '<span></span>'}
+      <span class="quota-pct-val">${pct}%</span>
     </div>
   `;
 }
@@ -866,25 +1107,39 @@ function renderAccounts(data) {
     const email = q.account.email || q.account.name || '--';
     const shortName = email.split('@')[0];
     avatarChar.textContent = shortName.slice(0, 1).toUpperCase();
-    chipDot.className = `rail-avatar-dot ${typeof minPct === 'number' ? (minPct <= 15 ? 'crit' : minPct <= 40 ? 'warn' : 'ok') : ''}`;
+    const minStatus = quotaStatus(minPct);
+    chipDot.className = `avatar-badge ${minStatus !== 'muted' ? minStatus : ''}`;
     chipName.textContent = shortName;
     chipTxt.textContent = `最低余量 ${typeof minPct === 'number' ? `${minPct}%` : '--'}`;
   } else {
     avatarChar.textContent = '?';
-    chipDot.className = 'rail-avatar-dot';
+    chipDot.className = 'avatar-badge';
     chipName.textContent = '未连接账号';
     chipTxt.textContent = '点击检查配额';
   }
 
   // Active Account Card
   const notice = $('ac-notice');
+  const quotaGroupsEl = $('ac-quota-groups');
   if (!q?.available || !q?.account) {
     $('ac-avatar').textContent = '!';
     $('ac-email').textContent = '未检测到活跃账户';
     $('ac-plan').hidden = true;
-    $('ac-credits').textContent = q?.error || '请确认 Antigravity 已登录并运行中';
-    $('ac-quota-groups').innerHTML = renderEmptyState('暂无实时配额数据', '登录 Antigravity 后自动同步各模型配额组');
-    notice.hidden = true;
+    $('ac-credits').textContent = '当前离线 · 可直接切换或管理下方已保存账号快照';
+    notice.className = 'alert alert-warn';
+    notice.innerHTML = `
+      <div class="alert-body">
+        <svg class="icon alert-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+        <div class="min-w-0">
+          <div class="alert-title">${esc(q?.error || '未连接到 Antigravity 运行时')}</div>
+          <div class="alert-desc">请确认 Antigravity 已登录并启用右侧「Context Inspector」Sidecar 面板，随后重试检测。</div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm shrink-0" data-slot="button" data-variant="outline" data-size="sm" data-ac-retry="1">重试检测</button>
+    `;
+    notice.hidden = false;
+    quotaGroupsEl.hidden = true;
+    quotaGroupsEl.innerHTML = '';
   } else {
     const email = q.account.email || q.account.name || '--';
     $('ac-avatar').textContent = email.slice(0, 1).toUpperCase();
@@ -892,33 +1147,38 @@ function renderAccounts(data) {
     const plan = q.account.planName || q.account.planTier;
     $('ac-plan').hidden = !plan;
     if (plan) $('ac-plan').textContent = plan;
-    const cr = q.credits;
-    $('ac-credits').textContent = cr && typeof cr.available === 'number'
-      ? `AI Credits 可用: ${cr.available}`
-      : `最近同步: ${q.fetchedAt ? new Date(q.fetchedAt).toTimeString().slice(0, 8) : '--'}`;
+    const syncTime = q.fetchedAt ? new Date(q.fetchedAt).toTimeString().slice(0, 8) : '--';
+    if (q.fromDiskCache) {
+      $('ac-credits').textContent = `缓存快照 · 同步于 ${syncTime}（等待实时桥接恢复）`;
+    } else {
+      $('ac-credits').textContent = `最近同步: ${syncTime}`;
+    }
 
     const groups = q.quotaGroups || [];
     const wkHint = wkSummary ? `7d ${wkSummary.compactTotal}` : '--';
-    $('ac-quota-groups').innerHTML = groups.length > 0
+    quotaGroupsEl.hidden = false;
+    quotaGroupsEl.innerHTML = groups.length > 0
       ? groups.map(g => {
           const title = g.key === 'claude_gpt' ? 'Claude & GPT' : g.title;
           return `
             <div class="quota-group-box">
               <div class="font-semibold text-sm">${esc(title)}</div>
-              ${g.fiveHour ? renderQuotaWindowBar('5H', g.fiveHour) : ''}
-              ${renderQuotaWindowBar('WEEK', g.weekly, wkHint)}
+              ${g.fiveHour ? renderQuotaWindowBar('5小时', g.fiveHour) : ''}
+              ${renderQuotaWindowBar('周额度', g.weekly, wkHint)}
             </div>
           `;
         }).join('')
-      : renderEmptyState('暂无模型分组配额');
+      : renderEmptyState('暂无模型分组配额', '', undefined, { compact: true });
     notice.hidden = true;
+    notice.innerHTML = '';
   }
 
   // Saved Accounts Grid (Independent Cards)
   $('ac-saved-count').textContent = String(acctList.length);
   const grid = $('ac-accounts-grid');
+  grid.dataset.count = String(acctList.length);
   if (acctList.length === 0) {
-    grid.innerHTML = `<div style="grid-column:1/-1;">${renderEmptyState('暂无已保存账号快照', '点击上方「捕获当前快照」保存当前登录凭证，支持多账号快速对比与切换', '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/>')}</div>`;
+    grid.innerHTML = `<div class="grid-span-all">${renderEmptyState('暂无已保存账号快照', '点击上方「刷新额度」自动同步当前登录账号，支持多账号快速对比与切换', '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/>')}</div>`;
     return;
   }
   grid.innerHTML = acctList.map(acct => {
@@ -927,24 +1187,34 @@ function renderAccounts(data) {
     const eff = acct.effectiveQuota || acct.lastQuota;
     const groups = eff?.quotaGroups || [];
     const quotaRows = groups.map(g => {
-      const tag = g.key === 'claude_gpt' ? 'C/G' : (g.key === 'gemini' ? 'Gem' : g.title.slice(0, 4));
-      return renderQuotaWindowBar(`${tag} 5H`, g.fiveHour) + renderQuotaWindowBar(`${tag} WK`, g.weekly);
-    }).join('');
+      const groupTitle = g.key === 'claude_gpt' ? 'Claude & GPT' : (g.key === 'gemini' ? 'Gemini' : (g.title || '其他模型'));
+      const rows = [
+        g.fiveHour ? renderQuotaWindowBar('5小时', g.fiveHour) : '',
+        renderQuotaWindowBar('周额度', g.weekly)
+      ].filter(Boolean).join('');
+      if (!rows) return '';
+      return `
+        <div class="quota-card-group">
+          <div class="quota-card-group-title">${esc(groupTitle)}</div>
+          ${rows}
+        </div>
+      `;
+    }).filter(Boolean).join('');
 
     return `
-      <div class="account-card ${acct.isCurrent ? 'is-current' : ''}">
+      <div class="account-card" data-slot="card"${acct.isCurrent ? ' data-current="true"' : ''}>
         <div class="row-between gap-2">
           <div class="min-w-0 flex-1">
             ${isEditing
               ? `<div class="row gap-1">
-                   <input type="text" class="input" id="alias-input-${esc(acct.id)}" value="${esc(acct.alias || '')}" placeholder="输入备注名" style="height:28px;" />
-                   <button type="button" class="btn btn-sm btn-primary" data-acct-act="save-alias" data-acct-id="${esc(acct.id)}">保存</button>
-                   <button type="button" class="btn btn-sm" data-acct-act="cancel-alias" data-acct-id="${esc(acct.id)}">取消</button>
+                   <input type="text" class="input input-sm" id="alias-input-${esc(acct.id)}" value="${esc(acct.alias || '')}" placeholder="输入备注名" />
+                   <button type="button" class="btn btn-primary btn-sm" data-slot="button" data-variant="default" data-size="sm" data-acct-act="save-alias" data-acct-id="${esc(acct.id)}">保存</button>
+                   <button type="button" class="btn btn-outline btn-sm" data-slot="button" data-variant="outline" data-size="sm" data-acct-act="cancel-alias" data-acct-id="${esc(acct.id)}">取消</button>
                  </div>`
               : `<div class="row gap-2 min-w-0">
                    <span class="font-semibold text-sm truncate">${esc(acct.alias || acct.email.split('@')[0])}</span>
-                   ${acct.isCurrent ? '<span class="badge badge-ok">当前</span>' : ''}
-                   ${acct.planName ? `<span class="badge badge-secondary">${esc(acct.planName)}</span>` : ''}
+                   ${acct.isCurrent ? '<span class="badge badge-ok" data-slot="badge">当前</span>' : ''}
+                   ${acct.planName ? `<span class="badge badge-secondary" data-slot="badge">${esc(acct.planName)}</span>` : ''}
                  </div>
                  <div class="mono text-xs text-muted truncate">${esc(acct.email)}</div>`
             }
@@ -952,15 +1222,15 @@ function renderAccounts(data) {
         </div>
 
         <div class="stack gap-2">
-          ${quotaRows || '<div class="mono text-xs text-muted">暂无切出配额快照</div>'}
+          ${quotaRows || renderEmptyState('暂无切出配额快照', '', '<rect width="18" height="14" x="3" y="5" rx="2"/><path d="M7 15h4m4 0h2"/>', { compact: true })}
         </div>
 
-        <div class="row-between gap-2" style="padding-top:10px;border-top:1px solid var(--border);margin-top:auto;">
+        <div class="account-card-footer">
           <span class="mono text-xs text-muted">${acct.lastUsedAt ? `活跃 ${fmtRelative(Date.parse(acct.lastUsedAt))}` : ''}</span>
           <div class="row gap-1">
-            <button type="button" class="btn btn-ghost btn-sm" data-acct-act="alias" data-acct-id="${esc(acct.id)}">备注</button>
-            ${!acct.isCurrent ? `<button type="button" class="btn btn-sm btn-primary" data-acct-act="switch" data-acct-id="${esc(acct.id)}">切换</button>` : ''}
-            ${!acct.isCurrent ? `<button type="button" class="btn btn-sm ${isConfirmDel ? 'btn-destructive' : 'btn-ghost'}" ${!isConfirmDel ? 'style="color:var(--destructive);"' : ''} data-acct-act="delete" data-acct-id="${esc(acct.id)}">${isConfirmDel ? '确认删除' : '删除'}</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" data-slot="button" data-variant="ghost" data-size="sm" data-acct-act="alias" data-acct-id="${esc(acct.id)}">备注</button>
+            ${!acct.isCurrent ? `<button type="button" class="btn btn-primary btn-sm" data-slot="button" data-variant="default" data-size="sm" data-acct-act="switch" data-acct-id="${esc(acct.id)}">切换</button>` : ''}
+            ${!acct.isCurrent ? `<button type="button" class="btn btn-sm ${isConfirmDel ? 'btn-destructive-solid' : 'btn-destructive'}" data-slot="button" data-variant="destructive" data-size="sm" data-acct-act="delete" data-acct-id="${esc(acct.id)}">${isConfirmDel ? '确认删除' : '删除'}</button>` : ''}
           </div>
         </div>
       </div>
@@ -988,6 +1258,13 @@ function renderSessionsList() {
   const filtered = q
     ? all.filter(s => (s.title || '').toLowerCase().includes(q) || (s.workspaceName || '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q))
     : all;
+  const sig = `${q}|${state.selectedSessionId}|${filtered.map(s => `${s.id}:${s.updateTimeMs || 0}:${s.isRunning ? 1 : 0}:${s.isUnread ? 1 : 0}:${s.stepCount || 0}:${s.estimatedCostFormatted || ''}`).join(',')}`;
+  const now = Date.now();
+  if (sig === lastSessionsRenderSig && (now - lastSessionsRenderAt < 60000)) {
+    return;
+  }
+  lastSessionsRenderSig = sig;
+  lastSessionsRenderAt = now;
   $('se-list-count').textContent = `显示 ${filtered.length} / ${all.length} 条会话`;
 
   if (filtered.length === 0) {
@@ -997,15 +1274,22 @@ function renderSessionsList() {
   listEl.innerHTML = filtered.map(s => `
     <button type="button" class="session-item ${s.id === state.selectedSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}">
       <div class="row-between gap-2">
-        <span class="font-medium text-sm truncate">${s.pinned ? '★ ' : ''}${esc(s.title)}</span>
-        ${s.isRunning ? '<span class="dot pulse"></span>' : (s.isUnread ? '<span class="dot warn"></span>' : '')}
+        <span class="font-medium text-sm truncate">${esc(s.title)}</span>
+        ${s.isRunning ? '<span class="dot pulse"></span>' : (s.isUnread ? '<span class="dot done"></span>' : '')}
       </div>
       <div class="row-between mono text-xs text-muted">
         <span class="truncate">${esc(s.workspaceName || '全局')} · ${s.stepCount || 0} steps</span>
-        <span class="shrink-0">${esc(fmtRelative(s.updateTimeMs))}</span>
+        <span class="shrink-0">${s.estimatedCostFormatted ? `<span class="session-list-cost">${esc(s.estimatedCostFormatted)}</span> · ` : ''}${esc(fmtRelative(s.updateTimeMs))}</span>
       </div>
     </button>
   `).join('');
+}
+
+function fmtUsdDetail(val) {
+  const n = Number(val) || 0;
+  if (n <= 0) return '$0.00';
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(2)}`;
 }
 
 async function selectSession(convId) {
@@ -1016,6 +1300,19 @@ async function selectSession(convId) {
   $('se-title').textContent = metaItem?.title || convId;
   $('se-meta-sub').textContent = `${metaItem?.workspaceName ? `${metaItem.workspaceName} · ` : ''}${convId}`;
 
+  $('se-cur-tokens').innerHTML = '<span data-slot="skeleton" class="skeleton skel-kpi"></span>';
+  $('se-max-tokens').textContent = '--';
+  $('se-cost-val').textContent = metaItem?.estimatedCostFormatted || '$--';
+  delete $('se-cost-pill').dataset.tipJson;
+  $('se-cost-pill').dataset.tip = '正在计算会话费用...';
+  $('se-usage-badge').textContent = '--%';
+  $('se-usage-badge').className = 'badge';
+  $('se-timeline-svg').hidden = true;
+  $('se-timeline-empty').hidden = false;
+  $('se-timeline-empty').innerHTML = '<span data-slot="skeleton" class="skeleton skel-chart"></span>';
+  $('se-breakdown-list').innerHTML = '<span data-slot="skeleton" class="skeleton skel-line"></span><span data-slot="skeleton" class="skeleton skel-line skel-line-md"></span>';
+  $('se-tools-list').innerHTML = '<span data-slot="skeleton" class="skeleton skel-line"></span><span data-slot="skeleton" class="skeleton skel-line skel-line-sm"></span>';
+
   try {
     const detail = await callTool('app_get_session_detail', { conversationId: convId });
     if (seq !== sessionReqSeq || state.selectedSessionId !== convId) return;
@@ -1024,9 +1321,19 @@ async function selectSession(convId) {
     if (seq !== sessionReqSeq || state.selectedSessionId !== convId) return;
     $('se-cur-tokens').textContent = '--';
     $('se-max-tokens').textContent = '--';
-    $('se-timeline-svg').innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">${esc(err.message)}</text>`;
-    $('se-breakdown-list').innerHTML = renderEmptyState('暂无本地 Transcript 数据');
-    $('se-tools-list').innerHTML = '';
+    $('se-cost-val').textContent = '$--';
+    delete $('se-cost-pill').dataset.tipJson;
+    $('se-cost-pill').dataset.tip = '暂无会话费用数据';
+    $('se-timeline-svg').hidden = true;
+    $('se-timeline-empty').hidden = false;
+    $('se-timeline-empty').innerHTML = renderEmptyState(
+      '加载上下文曲线失败',
+      err.message,
+      '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+      { compact: true }
+    );
+    $('se-breakdown-list').innerHTML = renderEmptyState('暂无本地 Transcript 数据', '', undefined, { compact: true });
+    $('se-tools-list').innerHTML = renderEmptyState('暂无工具调用记录', '', undefined, { compact: true });
   }
 }
 
@@ -1039,7 +1346,47 @@ function renderSessionDetail(d) {
 
   $('se-cur-tokens').textContent = fmtCompact(cur);
   $('se-max-tokens').textContent = fmtCompact(limit);
-  $('se-data-src').textContent = d.meta?.isOfficialTelemetry ? '官方遥测' : 'Transcript 估算';
+
+  const cost = d.cost || null;
+  const costPill = $('se-cost-pill');
+  const costValEl = $('se-cost-val');
+  const totalCost = typeof cost?.total === 'number'
+    ? cost.total
+    : (typeof ov.estimatedCost === 'number' ? ov.estimatedCost : null);
+  if (totalCost !== null) {
+    const formatted = cost?.formatted || ov.estimatedCostFormatted || (totalCost > 0 && totalCost < 0.01 ? '<$0.01' : `$${totalCost.toFixed(2)}`);
+    costValEl.textContent = formatted;
+    const rows = [
+      { label: '预估总计', value: `${fmtUsdDetail(totalCost)}${cost?.requestCount ? ` (${cost.requestCount}次)` : ''}` }
+    ];
+    if (cost) {
+      rows.push({ label: '输入费用', value: fmtUsdDetail(cost.inputCost) });
+      rows.push({ label: '缓存读取', value: fmtUsdDetail(cost.cachedCost) });
+      rows.push({ label: '输出费用', value: fmtUsdDetail(cost.outputCost) });
+      if (cost.cacheSaved > 0) {
+        rows.push({ label: '缓存节省', value: fmtUsdDetail(cost.cacheSaved) });
+      }
+      if (Array.isArray(cost.byModel) && cost.byModel.length > 0) {
+        for (const m of cost.byModel.slice(0, 3)) {
+          rows.push({ label: m.model, value: fmtUsdDetail(m.cost) });
+        }
+      }
+    }
+    delete costPill.dataset.tip;
+    costPill.dataset.tipJson = JSON.stringify({ title: '当前会话 API 费用估算', rows });
+
+    const convId = d.meta?.conversationId || state.selectedSessionId;
+    const listItem = (state.tasks?.sessions || []).find(s => s.id === convId);
+    if (listItem && totalCost > 0 && listItem.estimatedCostFormatted !== formatted) {
+      listItem.estimatedCost = totalCost;
+      listItem.estimatedCostFormatted = formatted;
+      renderSessionsList();
+    }
+  } else {
+    costValEl.textContent = '$--';
+    delete costPill.dataset.tipJson;
+    costPill.dataset.tip = '暂无会话费用估算';
+  }
 
   const badge = $('se-usage-badge');
   badge.textContent = `${pct}%`;
@@ -1075,10 +1422,10 @@ function renderSessionDetail(d) {
   // Smooth AreaChart Timeline
   renderWideTimelineChart(d.timeline || [], d.compactions || []);
 
-  // Breakdown list (color-mapped to Stacked Bar segments)
+  // Breakdown list (monochrome scale synchronized with Stacked Bar segments)
   $('se-breakdown-list').innerHTML = bd.length > 0
     ? bd.map((item, idx) => {
-        const color = CHART_COLORS[idx % 4];
+        const color = BAR_COLORS[idx % BAR_COLORS.length];
         return `
           <div class="stack gap-1">
             <div class="row-between gap-2 text-xs">
@@ -1177,13 +1524,49 @@ function buildSmoothPath(points) {
   return d;
 }
 
+let seTimelineObserver = null;
+let seLastTimelineArgs = null;
+
 function renderWideTimelineChart(timeline, compactions) {
   const svg = $('se-timeline-svg');
+  const stage = $('se-timeline-stage');
+  const compStrip = $('se-compactions-strip');
+  seLastTimelineArgs = { timeline, compactions };
+
+  if (stage && typeof ResizeObserver !== 'undefined' && !seTimelineObserver) {
+    let rzTimer = null;
+    seTimelineObserver = new ResizeObserver(() => {
+      if (!seLastTimelineArgs || state.activeNav !== 'sessions') return;
+      clearTimeout(rzTimer);
+      rzTimer = setTimeout(() => {
+        renderWideTimelineChart(seLastTimelineArgs.timeline, seLastTimelineArgs.compactions);
+      }, 60);
+    });
+    seTimelineObserver.observe(stage);
+  }
+
+  const emptyEl = $('se-timeline-empty');
   if (!timeline || timeline.length === 0) {
     $('se-tl-stats').textContent = '暂无轮次记录';
-    svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">暂无上下文演进数据</text>';
+    if (compStrip) { compStrip.hidden = true; compStrip.innerHTML = ''; }
+    svg.hidden = true;
+    svg.innerHTML = '';
+    if (emptyEl) {
+      emptyEl.hidden = false;
+      emptyEl.innerHTML = renderEmptyState(
+        '暂无上下文演进数据',
+        '会话产生多轮上下文交互后将自动绘制曲线',
+        '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+        { compact: true }
+      );
+    }
     return;
   }
+  if (emptyEl) {
+    emptyEl.hidden = true;
+    emptyEl.innerHTML = '';
+  }
+  svg.hidden = false;
 
   const ctxOf = (t) => Number(t.total_context) || 0;
   const first = ctxOf(timeline[0]);
@@ -1191,14 +1574,15 @@ function renderWideTimelineChart(timeline, compactions) {
   const peak = Math.max(...timeline.map(ctxOf));
   $('se-tl-stats').textContent = `共 ${timeline.length} 轮 · 首轮 ${fmtCompact(first)} · 峰值 ${fmtCompact(peak)} · 最新 ${fmtCompact(last)}`;
 
-  const W = 840;
-  const H = 224;
-  const padL = 52;
-  const padR = 20;
-  const padT = 18;
+  const W = Math.max(360, Math.round((stage?.clientWidth || 840) - 8));
+  const H = Math.max(180, Math.round((stage?.clientHeight || 228) - 8));
+  const hasCompactions = Array.isArray(compactions) && compactions.length > 0;
+  const padL = 50;
+  const padR = 18;
+  const padT = hasCompactions ? 28 : 18;
   const padB = 26;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  const plotW = Math.max(60, W - padL - padR);
+  const plotH = Math.max(60, H - padT - padB);
   const maxY = Math.max(1000, peak * 1.12);
 
   const xOf = (i) => timeline.length === 1 ? padL + plotW / 2 : padL + (i / (timeline.length - 1)) * plotW;
@@ -1216,12 +1600,38 @@ function renderWideTimelineChart(timeline, compactions) {
   const firstPt = points[0];
   const areaPath = `${linePath} L ${lastPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
 
-  const compMarks = (compactions || []).map(c => {
-    const idx = timeline.findIndex(t => (t.turn || 0) >= (c.turn || 0));
-    if (idx < 0) return '';
-    const x = xOf(idx).toFixed(1);
-    return `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="var(--status-warn)" stroke-dasharray="4 3" stroke-width="1.25"/>`;
+  // Model switch dotted vertical lines
+  const switchMarks = timeline.map((t, i) => {
+    if (!t.model_switched) return '';
+    const x = xOf(i).toFixed(1);
+    const cy = points[i].y.toFixed(1);
+    return `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="var(--status-info)" stroke-dasharray="2 3" stroke-width="1" opacity="0.75"/><circle cx="${x}" cy="${cy}" r="3" fill="var(--status-info)" stroke="var(--card)" stroke-width="1.5" pointer-events="none"/>`;
   }).join('');
+
+  // Compaction dashed lines + diamond header anchors
+  const compMarks = (compactions || []).map((c, idx) => {
+    const tIdx = timeline.findIndex(t => (t.turn || 0) >= (c.turn || 0));
+    if (tIdx < 0) return '';
+    const xNum = xOf(tIdx);
+    const x = xNum.toFixed(1);
+    const dy = 14;
+    const pts = `${x},${dy - 4} ${(xNum + 4).toFixed(1)},${dy} ${x},${dy + 4} ${(xNum - 4).toFixed(1)},${dy}`;
+    return `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="var(--status-warn)" stroke-dasharray="4 3" stroke-width="1.25"/><polygon points="${pts}" fill="var(--card)" stroke="var(--status-warn)" stroke-width="1.5"/>`;
+  }).join('');
+
+  if (compStrip) {
+    if (hasCompactions) {
+      compStrip.hidden = false;
+      compStrip.innerHTML = `<span class="text-xs font-medium">上下文压缩 (${compactions.length})</span>` + compactions.map((cp, i) => {
+        const turnLbl = cp.turn ? `T${cp.turn}` : '';
+        const saved = cp.saved_tokens > 0 ? `-${fmtCompact(cp.saved_tokens)}` : '';
+        return `<span class="compaction-chip"><span class="compaction-tag">#${cp.index || (i + 1)}</span>${turnLbl ? `<span>${esc(turnLbl)}</span>` : ''}${saved ? `<span class="text-muted">${esc(saved)}</span>` : ''}</span>`;
+      }).join('');
+    } else {
+      compStrip.hidden = true;
+      compStrip.innerHTML = '';
+    }
+  }
 
   // Key markers only (Peak + Latest) to keep chart clean
   const peakIdx = timeline.findIndex(t => ctxOf(t) === peak);
@@ -1229,7 +1639,7 @@ function renderWideTimelineChart(timeline, compactions) {
   const keyDots = [...keyIndices].map(i => {
     const pt = points[i];
     const isPeak = i === peakIdx;
-    return `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${isPeak ? 4.5 : 3.5}" fill="${isPeak ? 'var(--chart-1)' : 'var(--foreground)'}" stroke="var(--card)" stroke-width="2" pointer-events="none"/>`;
+    return `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${isPeak ? 4.5 : 3.5}" fill="${isPeak ? 'var(--status-running)' : 'var(--foreground)'}" stroke="var(--card)" stroke-width="2" pointer-events="none"/>`;
   }).join('');
 
   // Invisible hit bands for smooth crosshair hover across every turn
@@ -1240,25 +1650,36 @@ function renderWideTimelineChart(timeline, compactions) {
     const isPeak = i === peakIdx;
     const rx = Math.max(padL, pt.x - bandW / 2);
     const rw = Math.min(W - padR, pt.x + bandW / 2) - rx;
-    const tip = `第 ${t.turn || (i + 1)} 轮${isPeak ? ' · PEAK' : ''}\n上下文总量: ${fmtCompact(val)}\nPrompt 缓存: ${fmtCompact(t.cache_tokens || 0)}\n未缓存输入: ${fmtCompact(t.input_tokens || 0)}\n生成输出: ${fmtCompact(t.output_tokens || 0)}${t.model ? `\n模型: ${t.model}` : ''}`;
-    return `<rect class="tl-hit" x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(4, rw).toFixed(1)}" height="${plotH}" fill="transparent" style="cursor:crosshair;" data-cx="${pt.x.toFixed(1)}" data-cy="${pt.y.toFixed(1)}" data-tip="${esc(tip)}"/>`;
+    const sw = t.model_switched ? ` · 切换至 ${t.model || '新模型'}` : '';
+    const tipJson = JSON.stringify({
+      title: `第 ${t.turn || (i + 1)} 轮${isPeak ? ' · PEAK' : ''}${sw}`,
+      rows: [
+        { label: '上下文总量', value: fmtCompact(val), color: isPeak ? 'var(--status-running)' : 'var(--foreground)' },
+        { label: 'Prompt 缓存', value: fmtCompact(t.cache_tokens || 0) },
+        { label: '未缓存输入', value: fmtCompact(t.input_tokens || 0) },
+        { label: '生成输出', value: fmtCompact(t.output_tokens || 0) },
+        ...(t.model ? [{ label: '模型', value: t.model, color: t.model_switched ? 'var(--status-info)' : undefined }] : [])
+      ]
+    });
+    return `<rect class="tl-hit" x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(4, rw).toFixed(1)}" height="${plotH}" fill="transparent" style="cursor:crosshair;" data-cx="${pt.x.toFixed(1)}" data-cy="${pt.y.toFixed(1)}" data-tip-json="${esc(tipJson)}"/>`;
   }).join('');
 
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML = `
     <defs>
       <linearGradient id="tlAreaGrad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="var(--chart-1)" stop-opacity="0.28"/>
-        <stop offset="100%" stop-color="var(--chart-1)" stop-opacity="0.01"/>
+        <stop offset="0%" stop-color="var(--foreground)" stop-opacity="0.14"/>
+        <stop offset="100%" stop-color="var(--foreground)" stop-opacity="0.01"/>
       </linearGradient>
     </defs>
     ${gridLines}
+    ${switchMarks}
     ${compMarks}
     <path d="${areaPath}" fill="url(#tlAreaGrad)"/>
-    <path d="${linePath}" fill="none" stroke="var(--chart-1)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${linePath}" fill="none" stroke="var(--foreground)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     ${keyDots}
     <line id="tl-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--muted-foreground)" stroke-dasharray="3 3" stroke-width="1" opacity="0" pointer-events="none"/>
-    <circle id="tl-hover-dot" cx="0" cy="0" r="4.5" fill="var(--chart-1)" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>
+    <circle id="tl-hover-dot" cx="0" cy="0" r="4.5" fill="var(--foreground)" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>
     ${hitZones}
     <text x="${padL}" y="${H - 6}" fill="var(--muted-foreground)" font-size="10" class="mono">T1</text>
     <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="var(--muted-foreground)" font-size="10" class="mono">T${timeline.length}</text>
@@ -1294,9 +1715,6 @@ function renderUnlockStatus(d) {
   badge.textContent = unlocked ? '已解锁' : '官方默认 (256K)';
   badge.className = `badge ${unlocked ? 'badge-ok' : ''}`;
 
-  $('rail-unlock-dot').className = `dot ${unlocked ? 'ok' : ''}`;
-  $('rail-unlock-text').textContent = `档位 ${preset.toUpperCase()}${unlocked ? ' · 已解锁' : ''}`;
-
   const renderTarget = (info, badgeId, pathId) => {
     const b = $(badgeId);
     const p = $(pathId);
@@ -1317,9 +1735,9 @@ function renderUnlockStatus(d) {
   $('sy-restore-btn').disabled = !hasBackup;
 }
 
-async function loadUpdateStatus() {
+async function loadUpdateStatus(force = false) {
   try {
-    const data = await callTool('app_update_action', { action: 'check' });
+    const data = await callTool('app_update_action', { action: 'check', force });
     state.updateStatus = data;
     state.version = data.currentVersion || state.version;
     $('rail-version').textContent = `v${state.version}`;
@@ -1333,7 +1751,7 @@ async function loadUpdateStatus() {
     $('sy-apply-update').hidden = !hasUpd;
     const vb = $('sy-ver-badge');
     vb.textContent = hasUpd ? '发现新版本' : '已是最新';
-    vb.className = `badge ${hasUpd ? 'badge-warn' : 'badge-ok'}`;
+    vb.className = `badge ${hasUpd ? 'badge-brand' : 'badge-ok'}`;
   } catch (err) {
     $('sy-changelog').textContent = `检查更新失败: ${err.message}`;
   }
@@ -1366,8 +1784,8 @@ function wireEvents() {
       state.analyticsRange = 'custom';
       state.analyticsStart = dateStr;
       state.analyticsEnd = dateStr;
-      for (const t of document.querySelectorAll('#an-range-tabs [role="tab"]')) {
-        t.setAttribute('aria-selected', 'false');
+      for (const t of document.querySelectorAll('#an-range-tabs [data-range]')) {
+        t.setAttribute('aria-pressed', 'false');
       }
       switchNav('analytics', { skipLoad: true });
       loadAnalytics(false);
@@ -1428,7 +1846,13 @@ function wireEvents() {
       return;
     }
 
-    // Account Actions
+    // Account Retry & Actions
+    if (e.target.closest('[data-ac-retry]')) {
+      const retryBtn = e.target.closest('[data-ac-retry]');
+      await withButtonLoading(retryBtn, '检测中...', () => loadAccounts(true));
+      return;
+    }
+
     const acctBtn = e.target.closest('[data-acct-act]');
     if (acctBtn) {
       const act = acctBtn.dataset.acctAct;
@@ -1457,7 +1881,18 @@ function wireEvents() {
         if (state.confirmDeleteId !== id) {
           state.confirmDeleteId = id;
           renderAccounts(state.accountsData);
+          if (state.confirmDeleteTimer) clearTimeout(state.confirmDeleteTimer);
+          state.confirmDeleteTimer = setTimeout(() => {
+            if (state.confirmDeleteId === id) {
+              state.confirmDeleteId = null;
+              if (state.accountsData) renderAccounts(state.accountsData);
+            }
+          }, 3500);
           return;
+        }
+        if (state.confirmDeleteTimer) {
+          clearTimeout(state.confirmDeleteTimer);
+          state.confirmDeleteTimer = null;
         }
         try {
           const res = await callTool('app_account_action', { action: 'delete', accountId: id });
@@ -1469,6 +1904,11 @@ function wireEvents() {
           showToast(`删除失败: ${err.message}`, 'error');
         }
       } else if (act === 'switch') {
+        if (state.confirmDeleteTimer) {
+          clearTimeout(state.confirmDeleteTimer);
+          state.confirmDeleteTimer = null;
+        }
+        state.confirmDeleteId = null;
         try {
           const res = await callTool('app_account_action', { action: 'switch', accountId: id });
           if (res.success) {
@@ -1515,11 +1955,11 @@ function wireEvents() {
         dot.setAttribute('cy', tlHit.dataset.cy);
         dot.setAttribute('opacity', '1');
       }
-      showFloatingTip(tlHit, tlHit.dataset.tip);
+      showTipForElement(tlHit);
       return;
     }
-    const target = e.target.closest('[data-tip]');
-    if (target) showFloatingTip(target, target.dataset.tip);
+    const target = e.target.closest('[data-tip], [data-tip-json], [data-heat-tip], [data-nav-label]');
+    if (target) showTipForElement(target);
   });
 
   document.addEventListener('mouseout', (e) => {
@@ -1533,7 +1973,20 @@ function wireEvents() {
       }
       return;
     }
-    const target = e.target.closest('[data-tip]');
+    const target = e.target.closest('[data-tip], [data-tip-json], [data-heat-tip], [data-nav-label]');
+    if (target) {
+      const nextTarget = e.relatedTarget?.closest?.('[data-tip], [data-tip-json], [data-heat-tip], [data-nav-label]');
+      if (nextTarget !== target) hideFloatingTip();
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const target = e.target.closest('[data-tip], [data-tip-json], [data-heat-tip], [data-nav-label]');
+    if (target) showTipForElement(target);
+  });
+
+  document.addEventListener('focusout', (e) => {
+    const target = e.target.closest('[data-tip], [data-tip-json], [data-heat-tip], [data-nav-label]');
     if (target) hideFloatingTip();
   });
 
@@ -1564,10 +2017,10 @@ function wireEvents() {
     $('an-b-cost').textContent = b.cost || '$0.00';
   });
 
-  // Analytics Range Tabs (Click + Arrow Keys)
+  // Analytics Range ToggleGroup (Click + Arrow Keys)
   const selectRangeTab = (tab) => {
-    for (const t of $('an-range-tabs').querySelectorAll('[role="tab"]')) {
-      t.setAttribute('aria-selected', String(t === tab));
+    for (const t of $('an-range-tabs').querySelectorAll('[data-range]')) {
+      t.setAttribute('aria-pressed', String(t === tab));
     }
     state.analyticsRange = tab.dataset.range;
     state.analyticsStart = '';
@@ -1575,12 +2028,12 @@ function wireEvents() {
     loadAnalytics(false);
   };
   $('an-range-tabs').addEventListener('click', (e) => {
-    const tab = e.target.closest('[role="tab"][data-range]');
+    const tab = e.target.closest('[data-range]');
     if (tab) selectRangeTab(tab);
   });
   $('an-range-tabs').addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const tabs = [...$('an-range-tabs').querySelectorAll('[role="tab"]')];
+    const tabs = [...$('an-range-tabs').querySelectorAll('[data-range]')];
     const idx = tabs.indexOf(document.activeElement);
     if (idx < 0) return;
     e.preventDefault();
@@ -1589,18 +2042,197 @@ function wireEvents() {
     selectRangeTab(next);
   });
 
-  $('an-apply-custom').addEventListener('click', () => {
-    const s = $('an-start-date').value;
-    const end = $('an-end-date').value;
-    if (!s || !end) return showToast('请选择完整的起止日期', 'warn');
-    for (const t of $('an-range-tabs').querySelectorAll('[role="tab"]')) {
-      t.setAttribute('aria-selected', 'false');
+  // Single-Flow Range Calendar Popover
+  const calPop = $('an-calendar-popover');
+  const calBtn = $('an-custom-range-btn');
+  let calYear = new Date().getFullYear();
+  let calMonth = new Date().getMonth();
+  let calPendingStart = '';
+  let calHoverDate = '';
+
+  const fmtDateKey = (d) => {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+
+  const positionCal = () => {
+    if (calPop.hidden) return;
+    const rect = calBtn.getBoundingClientRect();
+    const w = calPop.offsetWidth || 268;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, rect.left));
+    calPop.style.left = `${Math.round(left)}px`;
+    calPop.style.top = `${Math.round(rect.bottom + 6)}px`;
+  };
+
+  const updateCalStyles = () => {
+    const todayStr = fmtDateKey(new Date());
+    let s = '';
+    let end = '';
+    if (calPendingStart) {
+      const h = calHoverDate || calPendingStart;
+      [s, end] = calPendingStart <= h ? [calPendingStart, h] : [h, calPendingStart];
+    } else if (state.analyticsStart && state.analyticsEnd) {
+      [s, end] = [state.analyticsStart, state.analyticsEnd];
+    }
+    for (const cell of $('an-cal-grid').querySelectorAll('[data-cal-d]')) {
+      const d = cell.dataset.calD;
+      const inRange = Boolean(s && end && d >= s && d <= end);
+      const isStart = Boolean(s && d === s);
+      const isEnd = Boolean(end && d === end);
+      cell.classList.toggle('is-today', d === todayStr);
+      cell.classList.toggle('is-in-range', inRange);
+      cell.classList.toggle('is-edge', isStart || isEnd);
+      cell.classList.toggle('is-edge-start', isStart);
+      cell.classList.toggle('is-edge-end', isEnd);
+    }
+  };
+
+  const renderCal = () => {
+    const now = new Date();
+    const todayStr = fmtDateKey(now);
+    const maxY = now.getFullYear();
+    const maxM = now.getMonth();
+    if (calYear > maxY || (calYear === maxY && calMonth > maxM)) {
+      calYear = maxY;
+      calMonth = maxM;
+    }
+    $('an-cal-month').textContent = `${calYear} 年 ${calMonth + 1} 月`;
+    $('an-cal-next').disabled = calYear > maxY || (calYear === maxY && calMonth >= maxM);
+
+    const firstWeekday = (new Date(calYear, calMonth, 1).getDay() + 6) % 7;
+    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+    const pad = (n) => String(n).padStart(2, '0');
+    const ym = `${calYear}-${pad(calMonth + 1)}`;
+    const html = [];
+    for (let i = 0; i < firstWeekday; i++) html.push('<span></span>');
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dStr = `${ym}-${pad(day)}`;
+      const isFuture = dStr > todayStr;
+      html.push(`<button type="button" class="cal-cell" data-cal-d="${dStr}" ${isFuture ? 'disabled' : ''}>${day}</button>`);
+    }
+    $('an-cal-grid').innerHTML = html.join('');
+    updateCalStyles();
+  };
+
+  const closeCal = () => {
+    calPendingStart = '';
+    calHoverDate = '';
+    calPop.hidden = true;
+    calBtn.setAttribute('aria-expanded', 'false');
+  };
+
+  const commitCalRange = (startStr, endStr) => {
+    for (const t of $('an-range-tabs').querySelectorAll('[data-range]')) {
+      t.setAttribute('aria-pressed', 'false');
     }
     state.analyticsRange = 'custom';
-    state.analyticsStart = s <= end ? s : end;
-    state.analyticsEnd = s <= end ? end : s;
+    state.analyticsStart = startStr <= endStr ? startStr : endStr;
+    state.analyticsEnd = startStr <= endStr ? endStr : startStr;
+    updateCustomRangeButtonLabel();
+    closeCal();
     loadAnalytics(false);
+  };
+
+  calBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!calPop.hidden) {
+      closeCal();
+      return;
+    }
+    const anchor = (state.analyticsEnd || fmtDateKey(new Date())).split('-');
+    calYear = Number(anchor[0]) || new Date().getFullYear();
+    calMonth = (Number(anchor[1]) || (new Date().getMonth() + 1)) - 1;
+    calPendingStart = '';
+    calHoverDate = '';
+    renderCal();
+    calPop.hidden = false;
+    calBtn.setAttribute('aria-expanded', 'true');
+    positionCal();
   });
+
+  $('an-cal-prev').addEventListener('click', (e) => {
+    e.stopPropagation();
+    calMonth -= 1;
+    if (calMonth < 0) { calMonth = 11; calYear -= 1; }
+    renderCal();
+  });
+
+  $('an-cal-next').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const now = new Date();
+    let nextM = calMonth + 1;
+    let nextY = calYear;
+    if (nextM > 11) { nextM = 0; nextY += 1; }
+    if (nextY > now.getFullYear() || (nextY === now.getFullYear() && nextM > now.getMonth())) return;
+    calMonth = nextM;
+    calYear = nextY;
+    renderCal();
+  });
+
+  $('an-cal-grid').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const cell = e.target.closest('.cal-cell[data-cal-d]:not(:disabled)');
+    if (!cell) return;
+    const dStr = cell.dataset.calD;
+    if (!calPendingStart) {
+      calPendingStart = dStr;
+      calHoverDate = dStr;
+      updateCalStyles();
+      return;
+    }
+    commitCalRange(calPendingStart, dStr);
+  });
+
+  $('an-cal-grid').addEventListener('mouseover', (e) => {
+    if (!calPendingStart) return;
+    const cell = e.target.closest('.cal-cell[data-cal-d]:not(:disabled)');
+    if (cell && calHoverDate !== cell.dataset.calD) {
+      calHoverDate = cell.dataset.calD;
+      updateCalStyles();
+    }
+  });
+
+  $('an-cal-grid').addEventListener('mouseleave', () => {
+    if (calPendingStart && calHoverDate) {
+      calHoverDate = '';
+      updateCalStyles();
+    }
+  });
+
+  calPop.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const presetBtn = e.target.closest('[data-cal-preset]');
+    if (!presetBtn) return;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    let start = today;
+    let end = today;
+    const p = presetBtn.dataset.calPreset;
+    if (p === 'yesterday') {
+      start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+      end = start;
+    } else if (p === '3d') {
+      start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 2);
+    } else if (p === '14d') {
+      start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 13);
+    } else if (p === 'month') {
+      start = new Date(today.getFullYear(), today.getMonth(), 1);
+    }
+    commitCalRange(fmtDateKey(start), fmtDateKey(end));
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!calPop.hidden && !calPop.contains(e.target) && !calBtn.contains(e.target)) {
+      closeCal();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !calPop.hidden) {
+      closeCal();
+      calBtn.focus();
+    }
+  });
+  window.addEventListener('resize', positionCal);
 
   // Model Distribution Tabs
   const selectDistTab = (tab) => {
@@ -1639,7 +2271,7 @@ function wireEvents() {
         await loadTasks(true);
         if (state.selectedSessionId) await selectSession(state.selectedSessionId);
       } else if (state.activeNav === 'system') {
-        await Promise.all([loadUnlockStatus(true), loadUpdateStatus()]);
+        await Promise.all([loadUnlockStatus(true), loadUpdateStatus(true)]);
       }
     } finally {
       setTimeout(() => icon.classList.remove('is-spinning'), 250);
@@ -1647,41 +2279,42 @@ function wireEvents() {
   });
 
   // Tasks Toolbar Actions
-  $('tm-refresh-btn').addEventListener('click', () => loadTasks(true));
+  $('tm-refresh-btn').addEventListener('click', () =>
+    withButtonLoading($('tm-refresh-btn'), '刷新中...', () => loadTasks(true))
+  );
   $('tm-mark-all-btn').addEventListener('click', async () => {
+    const btn = $('tm-mark-all-btn');
     const unread = state.tasks?.unread || [];
     if (unread.length === 0) return;
-    try {
-      const res = await callTool('app_mark_task_read', {
-        all: true,
-        items: unread.map(u => ({ id: u.id, updateTimeMs: u.updateTimeMs }))
-      });
-      if (!res.success) throw new Error(res.error || '批量标记失败');
-      showToast(`已将 ${res.count || unread.length} 个会话标为已读`, 'ok');
-      loadTasks(true);
-    } catch (err) {
-      showToast(`批量标记失败: ${err.message}`, 'error');
-    }
+    await withButtonLoading(btn, '标记中...', async () => {
+      try {
+        const res = await callTool('app_mark_task_read', {
+          all: true,
+          items: unread.map(u => ({ id: u.id, updateTimeMs: u.updateTimeMs }))
+        });
+        if (!res.success) throw new Error(res.error || '批量标记失败');
+        showToast(`已将 ${res.count || unread.length} 个会话标为已读`, 'ok');
+        await loadTasks(true);
+      } catch (err) {
+        showToast(`批量标记失败: ${err.message}`, 'error');
+      }
+    });
+    btn.disabled = (state.tasks?.unread || []).length === 0;
   });
 
   // Accounts Actions
-  $('ac-refresh-btn').addEventListener('click', () => loadAccounts(true));
-  $('ac-capture-btn').addEventListener('click', async () => {
-    try {
-      const res = await callTool('app_account_action', { action: 'capture' });
-      showToast(res.captured ? '当前账号快照已保存' : (res.error || '捕获失败'), res.captured ? 'ok' : 'warn');
-      loadAccounts(false);
-    } catch (err) {
-      showToast(`捕获失败: ${err.message}`, 'error');
-    }
-  });
+  $('ac-refresh-btn').addEventListener('click', () =>
+    withButtonLoading($('ac-refresh-btn'), '刷新中...', () => loadAccounts(true))
+  );
 
   // Sessions Search & Copy
   $('se-search').addEventListener('input', (e) => {
     state.searchQuery = e.target.value || '';
     renderSessionsList();
   });
-  $('se-reload-list').addEventListener('click', () => loadTasks(true));
+  $('se-reload-list').addEventListener('click', () =>
+    withButtonLoading($('se-reload-list'), '刷新中...', () => loadTasks(true))
+  );
   $('se-copy-jump-btn').addEventListener('click', () => {
     if (!state.selectedSessionId) return;
     const item = (state.tasks?.sessions || []).find(s => s.id === state.selectedSessionId);
@@ -1705,36 +2338,44 @@ function wireEvents() {
     showToast(ok ? '已复制执行日志' : '复制失败', ok ? 'ok' : 'error');
   });
 
-  $('sy-recheck-btn').addEventListener('click', () => loadUnlockStatus(true));
-  $('sy-unlock-btn').addEventListener('click', async () => {
-    $('sy-log-card').hidden = false;
-    $('sy-log-box').textContent = '正在执行上下文门禁解锁...';
-    try {
-      const res = await callTool('app_unlock_action', { action: 'unlock', target: 'all' });
-      $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
-      showToast(res.message || (res.success ? '解锁完成，重启 Antigravity 后生效' : '解锁失败'), res.success ? 'ok' : 'error');
-      loadUnlockStatus(true);
-    } catch (err) {
-      $('sy-log-box').textContent = err.message;
-      showToast(`解锁异常: ${err.message}`, 'error');
-    }
-  });
+  $('sy-recheck-btn').addEventListener('click', () =>
+    withButtonLoading($('sy-recheck-btn'), '检测中...', () => loadUnlockStatus(true))
+  );
+  $('sy-unlock-btn').addEventListener('click', () =>
+    withButtonLoading($('sy-unlock-btn'), '解锁中...', async () => {
+      $('sy-log-card').hidden = false;
+      $('sy-log-box').textContent = '正在执行上下文门禁解锁...';
+      try {
+        const res = await callTool('app_unlock_action', { action: 'unlock', target: 'all' });
+        $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
+        showToast(res.message || (res.success ? '解锁完成，重启 Antigravity 后生效' : '解锁失败'), res.success ? 'ok' : 'error');
+        await loadUnlockStatus(true);
+      } catch (err) {
+        $('sy-log-box').textContent = err.message;
+        showToast(`解锁异常: ${err.message}`, 'error');
+      }
+    })
+  );
 
-  $('sy-restore-btn').addEventListener('click', async () => {
-    $('sy-log-card').hidden = false;
-    $('sy-log-box').textContent = '正在还原官方原始二进制备份...';
-    try {
-      const res = await callTool('app_unlock_action', { action: 'restore', target: 'all' });
-      $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
-      showToast(res.message || (res.success ? '备份已还原' : '还原失败'), res.success ? 'ok' : 'error');
-      loadUnlockStatus(true);
-    } catch (err) {
-      $('sy-log-box').textContent = err.message;
-      showToast(`还原异常: ${err.message}`, 'error');
-    }
-  });
+  $('sy-restore-btn').addEventListener('click', () =>
+    withButtonLoading($('sy-restore-btn'), '还原中...', async () => {
+      $('sy-log-card').hidden = false;
+      $('sy-log-box').textContent = '正在还原官方原始二进制备份...';
+      try {
+        const res = await callTool('app_unlock_action', { action: 'restore', target: 'all' });
+        $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
+        showToast(res.message || (res.success ? '备份已还原' : '还原失败'), res.success ? 'ok' : 'error');
+        await loadUnlockStatus(true);
+      } catch (err) {
+        $('sy-log-box').textContent = err.message;
+        showToast(`还原异常: ${err.message}`, 'error');
+      }
+    })
+  );
 
-  $('sy-check-update').addEventListener('click', () => loadUpdateStatus());
+  $('sy-check-update').addEventListener('click', () =>
+    withButtonLoading($('sy-check-update'), '检查中...', () => loadUpdateStatus(true))
+  );
   $('sy-open-repo').addEventListener('click', () => {
     if (app.getHostCapabilities()?.openLinks) {
       app.openLink({ url: 'https://github.com/q1uuuu/agy-context' });
@@ -1742,21 +2383,17 @@ function wireEvents() {
       window.open('https://github.com/q1uuuu/agy-context', '_blank', 'noopener');
     }
   });
-  $('sy-apply-update').addEventListener('click', async () => {
-    const btn = $('sy-apply-update');
-    btn.disabled = true;
-    btn.textContent = '升级中...';
-    try {
-      const res = await callTool('app_update_action', { action: 'apply' });
-      showToast(res.message || '升级完成', 'ok');
-      loadUpdateStatus();
-    } catch (err) {
-      showToast(`升级失败: ${err.message}`, 'error');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '一键热升级';
-    }
-  });
+  $('sy-apply-update').addEventListener('click', () =>
+    withButtonLoading($('sy-apply-update'), '升级中...', async () => {
+      try {
+        const res = await callTool('app_update_action', { action: 'apply' });
+        showToast(res.message || '升级完成', 'ok');
+        await loadUpdateStatus();
+      } catch (err) {
+        showToast(`升级失败: ${err.message}`, 'error');
+      }
+    })
+  );
 
   // Restart AlertDialog (Light Dismiss Fallback + Smooth Top-Layer Exit)
   const dlg = $('restart-dialog');
@@ -1783,14 +2420,23 @@ function wireEvents() {
   $('dlg-confirm').addEventListener('click', async () => {
     const btn = $('dlg-confirm');
     btn.disabled = true;
-    btn.textContent = '重启中...';
+    btn.innerHTML = `${SPINNER_SVG}<span>重启中...</span>`;
     try {
       const res = await callTool('app_account_action', { action: 'restart' });
       if (!res.success) throw new Error(res.error || '重启失败');
       showToast('正在重启 Antigravity...', 'ok');
     } catch (err) {
-      $('dlg-error').hidden = false;
-      $('dlg-error').textContent = err.message;
+      const errBox = $('dlg-error');
+      errBox.hidden = false;
+      errBox.innerHTML = `
+        <div class="alert-body">
+          <svg class="icon alert-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+          <div class="min-w-0">
+            <div class="alert-title">重启失败</div>
+            <div class="alert-desc">${esc(err.message)}</div>
+          </div>
+        </div>
+      `;
       btn.disabled = false;
       btn.textContent = '重试重启';
     }
@@ -1809,9 +2455,24 @@ app.ontoolresult = (result) => {
     state.version = sc.version;
     $('rail-version').textContent = `v${sc.version}`;
   }
+  if (sc.heatmap) {
+    state.heatmap = sc.heatmap;
+    renderHeatmapView(sc.heatmap);
+  }
   if (sc.tasks) {
     state.tasks = sc.tasks;
     renderTasksViews(sc.tasks);
+  }
+  if (sc.accounts) {
+    state.accountsData = sc.accounts;
+    renderAccounts(sc.accounts);
+  }
+  if (sc.unlockStatus) {
+    state.unlockStatus = sc.unlockStatus;
+    renderUnlockStatus(sc.unlockStatus);
+  }
+  if (sc.heatmap || sc.tasks || sc.accounts) {
+    updateSyncClock();
   }
   if (sc.initialTab && NAV_META[sc.initialTab]) {
     switchNav(sc.initialTab);
@@ -1828,19 +2489,26 @@ async function init() {
   state.connected = true;
   applyHostContext(app.getHostContext());
 
-  // Initial parallel load (queued to <=3 concurrent calls)
-  loadHeatmap(false);
-  if (!state.tasks) loadTasks();
-  loadAccounts(false);
-  loadUnlockStatus(false);
-  loadUpdateStatus();
+  // Allow host-delivered ontoolresult warm snapshot to hydrate first without duplicate RPCs
+  setTimeout(() => {
+    if (!state.heatmap) loadHeatmap(false);
+    if (!state.tasks) loadTasks();
+    if (!state.accountsData) loadAccounts(false);
+  }, 35);
 
-  // Live polling for Multi-Task Monitor (5s when on Tasks/Overview)
+  // Defer remote GitHub update check until well after first paint
+  setTimeout(() => {
+    if (!state.updateStatus) loadUpdateStatus();
+  }, 1500);
+
+  // Live polling for Multi-Task Monitor (5s on Tasks when enabled; 15s on Overview)
+  let pollTick = 0;
   setInterval(() => {
     if (document.hidden) return;
+    pollTick++;
     if (state.activeNav === 'tasks' && $('tm-autopoll-chk').checked) {
       loadTasks();
-    } else if (state.activeNav === 'overview') {
+    } else if (state.activeNav === 'overview' && pollTick % 3 === 0) {
       loadTasks();
     }
   }, 5000);

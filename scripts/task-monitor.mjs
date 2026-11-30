@@ -14,7 +14,9 @@ import {
   getLanguageServerAuth,
   runNativeStatsScanAsync,
   formatCompactNumber,
-  getModelPricing
+  getModelPricing,
+  getCachedSessionCostMap,
+  analyzeSessionPerformance
 } from './context-analyzer.mjs';
 
 const require = createRequire(import.meta.url);
@@ -376,7 +378,11 @@ export function extractTaskProgress(conversationId) {
   }
   const cacheKey = `${st.mtimeMs}:${st.size}`;
   const cached = transcriptProgressCache.get(conversationId);
-  if (cached && cached.key === cacheKey) return cached.data;
+  if (cached && cached.key === cacheKey) {
+    transcriptProgressCache.delete(conversationId);
+    transcriptProgressCache.set(conversationId, cached);
+    return cached.data;
+  }
 
   let text = '';
   try {
@@ -512,6 +518,7 @@ export function extractTaskProgress(conversationId) {
     lastStepAt
   };
 
+  transcriptProgressCache.delete(conversationId);
   transcriptProgressCache.set(conversationId, { key: cacheKey, data });
   if (transcriptProgressCache.size > 120) {
     const firstKey = transcriptProgressCache.keys().next().value;
@@ -617,14 +624,34 @@ export async function getTaskMonitorData({ sessionLimit = 60 } = {}) {
 
   const allItems = Array.from(mergedMap.values()).sort((a, b) => b.updateTimeMs - a.updateTimeMs);
 
+  const costMap = getCachedSessionCostMap();
+  const resolveTaskCost = (convId) => {
+    const perf = analyzeSessionPerformance(convId);
+    if (perf && perf.cost && perf.cost.total > 0) {
+      return {
+        estimatedCost: perf.cost.total,
+        estimatedCostFormatted: perf.cost.formatted,
+        costDetail: perf.cost
+      };
+    }
+    const cached = costMap.get(convId) || null;
+    return {
+      estimatedCost: cached ? cached.total : null,
+      estimatedCostFormatted: cached ? cached.formatted : '',
+      costDetail: null
+    };
+  };
+
   const running = [];
   const unread = [];
 
   for (const item of allItems) {
     if (item.isRunning) {
       const progress = extractTaskProgress(item.id);
+      const costFields = resolveTaskCost(item.id);
       running.push({
         ...item,
+        ...costFields,
         category: 'running',
         isUnread: false,
         progress
@@ -641,8 +668,10 @@ export async function getTaskMonitorData({ sessionLimit = 60 } = {}) {
 
     if (isUnread) {
       const progress = extractTaskProgress(item.id);
+      const costFields = resolveTaskCost(item.id);
       unread.push({
         ...item,
+        ...costFields,
         category: 'unread',
         isUnread: true,
         progress
@@ -651,20 +680,25 @@ export async function getTaskMonitorData({ sessionLimit = 60 } = {}) {
   }
 
   const unreadSet = new Set(unread.map(u => u.id));
-  const sessions = allItems.slice(0, sessionLimit).map(item => ({
-    id: item.id,
-    title: item.title,
-    workspaceName: item.workspaceName,
-    workspacePath: item.workspacePath,
-    pinned: item.pinned,
-    runState: item.runState,
-    isRunning: item.isRunning,
-    isUnread: unreadSet.has(item.id),
-    stepCount: item.stepCount,
-    updateTimeMs: item.updateTimeMs,
-    subagentTotal: item.subagentTotal,
-    subagentRunning: item.subagentRunning
-  }));
+  const sessions = allItems.slice(0, sessionLimit).map(item => {
+    const costInfo = costMap.get(item.id) || null;
+    return {
+      id: item.id,
+      title: item.title,
+      workspaceName: item.workspaceName,
+      workspacePath: item.workspacePath,
+      pinned: item.pinned,
+      runState: item.runState,
+      isRunning: item.isRunning,
+      isUnread: unreadSet.has(item.id),
+      stepCount: item.stepCount,
+      updateTimeMs: item.updateTimeMs,
+      subagentTotal: item.subagentTotal,
+      subagentRunning: item.subagentRunning,
+      estimatedCost: costInfo ? costInfo.total : null,
+      estimatedCostFormatted: costInfo ? costInfo.formatted : ''
+    };
+  });
 
   return {
     fetchedAt: nowMs,
@@ -688,15 +722,55 @@ function formatLocalDateKey(date) {
   return `${y}-${m}-${d}`;
 }
 
+const HEATMAP_CACHE_TTL_MS = 20000;
+let cachedHeatmapEntry = null;
+const inFlightHeatmapMap = new Map();
+
+function buildHeatmapDayKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /**
  * Compute 365-day activity heatmap & summary KPIs from full local SQLite history.
  * @param {{ days?: number, force?: boolean }} [options]
  */
 export async function getActivityHeatmapAsync({ days = 365, force = false } = {}) {
   const spanDays = Math.max(30, Math.min(365, Number(days) || 365));
-  const raw = await runNativeStatsScanAsync({ force, includeOlderHistory: true });
+  const nowDayKey = buildHeatmapDayKey();
 
-  const today = new Date();
+  if (
+    !force &&
+    cachedHeatmapEntry &&
+    cachedHeatmapEntry.spanDays === spanDays &&
+    cachedHeatmapEntry.dayKey === nowDayKey &&
+    Date.now() - cachedHeatmapEntry.cachedAt < HEATMAP_CACHE_TTL_MS
+  ) {
+    return cachedHeatmapEntry.data;
+  }
+
+  if (!force && inFlightHeatmapMap.has(spanDays)) {
+    return inFlightHeatmapMap.get(spanDays);
+  }
+
+  const computePromise = (async () => {
+    const raw = await runNativeStatsScanAsync({ force, includeOlderHistory: true });
+    const computeDayKey = buildHeatmapDayKey();
+
+    if (
+      !force &&
+      cachedHeatmapEntry &&
+      cachedHeatmapEntry.spanDays === spanDays &&
+      cachedHeatmapEntry.dayKey === computeDayKey &&
+      cachedHeatmapEntry.rawRef === raw
+    ) {
+      cachedHeatmapEntry.cachedAt = Date.now();
+      return cachedHeatmapEntry.data;
+    }
+
+    const today = new Date();
   today.setHours(0, 0, 0, 0);
   const startDate = new Date(today);
   startDate.setDate(startDate.getDate() - (spanDays - 1));
@@ -874,7 +948,7 @@ export async function getActivityHeatmapAsync({ days = 365, force = false } = {}
 
   const topModels = Array.from(modelTotals.values())
     .sort((a, b) => b.totalTokens - a.totalTokens)
-    .slice(0, 6)
+    .slice(0, 5)
     .map(m => ({
       ...m,
       compact: formatCompactNumber(m.totalTokens),
@@ -893,33 +967,55 @@ export async function getActivityHeatmapAsync({ days = 365, force = false } = {}
     ? Math.round((totalCached / (totalInput + totalCached)) * 1000) / 10
     : 0;
 
-  return {
-    spanDays,
-    startDate: formatLocalDateKey(startDate),
-    endDate: formatLocalDateKey(today),
-    cells,
-    monthlyTrend,
-    topModels,
-    summary: {
-      totalActiveDays,
-      totalDays: spanDays,
-      activeRatePercent: Math.round((totalActiveDays / spanDays) * 1000) / 10,
-      currentStreak,
-      longestStreak,
-      totalTokens,
-      totalTokensCompact: formatCompactNumber(totalTokens),
-      totalInputCompact: formatCompactNumber(totalInput),
-      totalOutputCompact: formatCompactNumber(totalOutput),
-      totalRequests,
-      totalCost,
-      totalCostFormatted: `$${totalCost.toFixed(2)}`,
-      cacheHitRatio,
-      avgDailyActiveTokens: totalActiveDays > 0 ? Math.round(totalTokens / totalActiveDays) : 0,
-      avgDailyActiveCompact: totalActiveDays > 0 ? formatCompactNumber(Math.round(totalTokens / totalActiveDays)) : '0',
-      peakDay,
-      topModel: topModels[0] || null,
-      databasesScanned: raw?.databases_scanned || 0,
-      generationsScanned: raw?.generations_scanned || 0
+    const result = {
+      spanDays,
+      startDate: formatLocalDateKey(startDate),
+      endDate: formatLocalDateKey(today),
+      cells,
+      monthlyTrend,
+      topModels,
+      summary: {
+        totalActiveDays,
+        totalDays: spanDays,
+        activeRatePercent: Math.round((totalActiveDays / spanDays) * 1000) / 10,
+        currentStreak,
+        longestStreak,
+        totalTokens,
+        totalTokensCompact: formatCompactNumber(totalTokens),
+        totalInputCompact: formatCompactNumber(totalInput),
+        totalOutputCompact: formatCompactNumber(totalOutput),
+        totalRequests,
+        totalCost,
+        totalCostFormatted: `$${totalCost.toFixed(2)}`,
+        cacheHitRatio,
+        avgDailyActiveTokens: totalActiveDays > 0 ? Math.round(totalTokens / totalActiveDays) : 0,
+        avgDailyActiveCompact: totalActiveDays > 0 ? formatCompactNumber(Math.round(totalTokens / totalActiveDays)) : '0',
+        peakDay,
+        topModel: topModels[0] || null,
+        databasesScanned: raw?.databases_scanned || 0,
+        generationsScanned: raw?.generations_scanned || 0
+      }
+    };
+
+    cachedHeatmapEntry = {
+      spanDays,
+      dayKey: computeDayKey,
+      cachedAt: Date.now(),
+      rawRef: raw,
+      data: result
+    };
+
+    return result;
+  })();
+
+  if (!force) {
+    inFlightHeatmapMap.set(spanDays, computePromise);
+  }
+  try {
+    return await computePromise;
+  } finally {
+    if (inFlightHeatmapMap.get(spanDays) === computePromise) {
+      inFlightHeatmapMap.delete(spanDays);
     }
-  };
+  }
 }

@@ -26,3 +26,13 @@ LICENSE text eol=lf
 *.webp binary
 *.ico binary
 *.zip binary
+
+# GitHub Linguist: count only JavaScript (*.js / *.mjs) in repository language stats
+*.html linguist-vendored
+*.css linguist-vendored
+*.sh linguist-vendored
+*.py linguist-vendored
+*.ps1 linguist-vendored
+mcp-app/vendor/** linguist-vendored
+mcp-app/dashboard.html linguist-generated
+
