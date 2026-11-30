@@ -1,95 +1,161 @@
 # Antigravity Context & Token Inspector (`agy-context`)
 
 <p align="center">
+  <img src="assets/logo.svg" alt="agy-context Logo" width="96" height="96" style="vertical-align: middle;">
+</p>
+
+<p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
   <a href="https://github.com/q1uuuu/agy-context/releases"><img src="https://img.shields.io/github/v/release/q1uuuu/agy-context?color=blue&logo=github" alt="Release"></a>
   <a href="https://github.com/q1uuuu/agy-context"><img src="https://img.shields.io/badge/Platform-Google_Antigravity-000000.svg?logo=google" alt="Platform"></a>
+  <a href="https://github.com/q1uuuu/agy-context"><img src="https://img.shields.io/badge/Architecture-Sidecar%20%2B%20MCP%20App-6366f1.svg" alt="Architecture"></a>
   <a href="https://github.com/q1uuuu/agy-context"><img src="https://img.shields.io/badge/Node.js-%3E%3D18.0-339933.svg?logo=node.js" alt="Node.js"></a>
 </p>
 
-专为 **Google Antigravity** 打造的高性能上下文诊断、Token 用量分析与上下文窗口解锁插件。
+专为 **Google Antigravity** 打造的高性能上下文深度诊断、多任务进度实时追踪、Token 账单大盘与上下文窗口解锁插件。
 
-原生嵌入 Antigravity 右侧辅助侧边栏（Auxiliary Pane），通过后台 Sidecar 守护进程常驻运行，零全局提示词开销，提供单会话上下文实时透视与性能指标、上下文 `256K` 隐式上限解锁、本地全局 Token 账单大盘分析以及一键无感热升级。
+双核驱动设计：
+1. **左侧边栏全屏大看板（MCP App）**：365 天活跃热力图、多任务多会话实时追踪与未读进度通知、全局 Token 与模型费用多维穿透、多账号额度矩阵与快照切换、桌面/CLI 上下文窗口一键解锁。
+2. **右侧辅助栏（Auxiliary Pane Sidecar）**：常驻运行，零提示词开销，精准诊断当前会话的上下文占用、三维/四维构成分布、轮次演进增长曲线与压缩裁剪标记。
 
 ---
 
 > ### English Overview
-> **Antigravity Context & Token Inspector** (`agy-context`) is a lightweight, zero-prompt-overhead extension embedded in Google Antigravity's Auxiliary Pane. It combines real-time single-session context diagnostics (official Language Server telemetry with transcript fallback, streaming TTFT/throughput metrics, and compaction-aware growth timelines), an inline cross-platform Context Window Unlocker (`256K` / `512K` / `900K` / `dynamic` presets via `.gopclntab` symbol resolution), aggregated local token & cost analytics with OpenRouter-synced model pricing, and one-click OTA updates—styled in Antigravity 2.0 Onyx monochrome minimalism.
+> **Antigravity Context & Token Inspector** (`agy-context`) is a zero-prompt-overhead diagnostic and management suite engineered for Google Antigravity. It features a dual-surface architecture:
+> - **Full-Page MCP App Dashboard (Left Sidebar)**: 365-day activity commit-style heatmap, real-time multi-task and subagent Kanban monitor with unread progress tracking, global multi-interval token & cost analytics aligned with OpenRouter rates, multi-account snapshot & quota matrix, and cross-platform context window unlocker.
+> - **Auxiliary Pane Sidecar (Right Sidebar)**: Single-session context inspector with official Language Server telemetry, streaming performance stats (TTFT / throughput), step-by-step context velocity curve with peak/compaction events, and one-click in-place OTA updates.
 
 ---
 
-## 界面实机预览 (Screenshots)
+## 📸 界面实机演示 (Screenshots Showcase)
+
+### 1. 全屏主看板（左侧边栏 MCP App Dashboard）
+
+````carousel
+![汇总大看板（明亮模式）](assets/screenshots/dash-overview.png)
+<!-- slide -->
+![汇总大看板（暗色模式）](assets/screenshots/dash-overview-dark.png)
+<!-- slide -->
+![多任务实时监控看板](assets/screenshots/dash-tasks.png)
+<!-- slide -->
+![多任务实时监控看板（暗色模式）](assets/screenshots/dash-tasks-dark.png)
+<!-- slide -->
+![全局 Token 与费用分析大盘](assets/screenshots/dash-analytics.png)
+<!-- slide -->
+![模型费用占比分布视图](assets/screenshots/dash-analytics-cost.png)
+<!-- slide -->
+![会话诊断与历史演进回溯](assets/screenshots/dash-sessions.png)
+<!-- slide -->
+![多账号额度与快照管理](assets/screenshots/dash-accounts.png)
+<!-- slide -->
+![上下文门禁解锁与系统升级](assets/screenshots/dash-system.png)
+````
 
 <p align="center">
-  <img src="assets/preview.jpg" alt="会话上下文（单会话视图与增长曲线）" width="48%">
-  <img src="assets/preview-modal.jpg" alt="版本更新在线检查与一键无感热升级" width="48%">
+  <img src="assets/screenshots/dash-overview.png" alt="汇总大看板" width="100%">
 </p>
-
 <p align="center">
-  <em>左图：会话上下文（窗口占用、构成明细与演进轨迹） | 右图：在线检查更新与一键无感热升级弹窗</em>
+  <em>图 1：左侧边栏 MCP App 汇总大看板 —— 365 天活跃热力图、实时任务动态、月度消耗趋势与年度 Top 5 模型分布</em>
 </p>
 
----
-
-## 核心特性 (Key Features)
-
-### 1. 会话上下文（单会话视图 - 默认主界面）
-* **实时窗口占用与环形进度指示**：
-  - 优先通过 Language Server RPC（`StreamAgentStateUpdates`）获取官方精确上下文计数，并在不可用时自动平滑回退至本地 Transcript 估算。
-  - 配备高对比度 SVG 环形占用率指示器与健康阈值预警（`>60%` 警告 / `>80%` 危险），过载时建议执行 `/compact` 压缩上下文。
-* **分项构成堆叠条 (Segmented Stacked Bar)**：
-  - 官方遥测模式下精确呈现三维分布：**系统提示词 (System Prompt)**、**工具与上下文注入 (Tools)**、**对话消息 (Chat Messages)**；本地回退模式下提供四维分布（系统规则 / 工具 I/O / 用户输入 / 模型历史与思考）。
-* **单会话流式性能条**：
-  - 在概览卡片底部以单行紧凑条形式展示当前会话的 **首字延迟 (s)**、**正文速度 (tok/s)**、**总延迟速度 (tok/s)** 与 **累计交互耗时**。
-* **三大深度子面板**：
-  - **构成明细**：各维度 Token 绝对值、百分比占比进度条，以及内置工具调用频次与体积分布统计。
-  - **演进轨迹 (Timeline & Compactions)**：SVG 平滑曲线展示会话轮次的上下文增长斜率，自动高亮 **峰值焦点 (Peak)** 与 **上下文压缩/裁剪节点**（`CHECKPOINT`、`SYSTEM_MESSAGE`、`TOKEN_DROP`），支持跨曲线与标记节点的二维悬停精确定位。
-  - **上下文解锁**：内联展示桌面端 Language Server / CLI 检测状态、三道门禁状态与目标上下文档位配置，支持一键解锁与还原备份。
-
-### 2. 上下文窗口解锁与预设管理 (Context Unlock & Presets)
-* **突破官方 256K 隐式上限**：
-  - 自动发现本地 Antigravity Desktop Language Server（`language_server` / `language_server.exe`）与 `agy` CLI（`agy` / `agy.exe`），跨平台支持 macOS / Linux / Windows（Mach-O / ELF / PE，arm64 & x86-64）。
-* **`.gopclntab` 动态符号定位**：
-  - 通过内置 [`scripts/agy-patch.py`](scripts/agy-patch.py) 动态解析 Go 二进制符号表，定位并打通三道限制门：
-    - **Gate 1 (`model.SelectorModel.offersContextWindow`)**：为模型选择器开放上下文选项；
-    - **Gate 2 (`store.(*Store).ContextWindow`)**：解除模型白名单与实验开关门控；
-    - **Gate 3A / 3B**：移除 `256,000` (`0x3e800`) 检查点上限夹紧并清除实验覆盖硬限，恢复完整物理上下文预算（同时可选恢复 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 环境变量支持）。
-* **预设档位与版本绑定备份**：
-  - 支持 **动态全量 (`dynamic`)**、**`256K`**、**`512K`**、**`900K`** 一键切换。
-  - 「上下文解锁」子 Tab 栏实时反馈解锁状态点（未解锁呈灰色、解锁后呈绿色）并附带当前预设徽标。
-  - 执行修补前自动校验 SHA-256 并将原始二进制版本绑定备份至 `~/.gemini/antigravity/plugin_data/agy-context/`（同步持久化 `context-settings.json`），支持在内联面板中随时 **一键还原备份**。
-
-### 3. 本地全局用量大盘 (本地全局用量)
-* **多时间范围筛选**：
-  - 支持 **今天 / 昨天 / 近 3 天 / 近 7 天 / 近 30 天** 切换，按本机自然日历窗口精确归档统计。
-* **8 项核心指标矩阵**：
-  - 汇总展示 **总 Token**、**输入 Token**、**输出 Token**、**缓存命中率**、**预估费用**、**首字延迟**、**正文速度** 与 **平均输入**，实时反映吞吐表现与成本消耗。
-* **本地生成记录汇总直方图**：
-  - 「今天 / 昨天」展示 24 小时分时柱状图；「近 3 / 7 / 30 天」切换为按日统计柱状图；
-  - 鼠标悬停任意柱体，右上角汇总看板实时联动更新对应时段的 Token、回复条数与按真实模型单价核算的预估费用。
-* **模型分布与明细**：
-  - **Token 用量视图**：按模型（含不同思考强度挡位）占比呈现进度条。
-  - **预估费用视图**：交互式 Onyx 单色分段 SVG 环形 Donut 图，支持悬停高亮对应模型份额与费用明细。
-  - **主流模型覆盖与自定义费率**：内置对齐 OpenRouter 费率的最新模型配置（包括 `Gemini 4 Neon`、`Gemini 4 Carbon`、`Gemini 4 Argon`、`Gemini 4 Hydrogen`、`Gemini 3.8 / 3.7 / 3.6 Flash`、`Gemini 3.1 Pro`、`Nano Banana 2 / 2.1`、`Claude Sonnet 4.6 / 5.5`、`Claude Opus 4.6 / 5.5`、`GPT-OSS 120B` 等），支持本地 JSON 单价覆盖。
-
-### 4. Antigravity 2.0 Onyx 工业设计 & 在线无感升级
-* **Onyx 极简双主题**：自适应 Antigravity 深色（`#0D0D11` / `#15151A`）与浅色（`#FAFAFA` / `#FFFFFF`）调色板，采用圆角悬浮卡片与高对比度单色视觉语言。
-* **零侵入架构**：原生插件内置 Sidecar 守护进程，不向全局安装任何提示词规则文件；优先使用 Antigravity 内置 Node `node:sqlite` 或系统 `sqlite3` 读取本地会话数据库及归档库（Windows 支持 `winsqlite3.dll` 与 PowerShell 原生回退）。
-* **在线检查更新与热重启**：静默对比 GitHub Releases，发现新版本后顶栏浮现更新徽章，可在弹窗内查阅 Release Notes 并一键完成跨平台下载、解压、覆盖与 Sidecar 热重载。
+<table width="100%">
+  <tr>
+    <td width="50%" align="center"><b>多任务实时监控看板</b></td>
+    <td width="50%" align="center"><b>全局用量与费用分析大盘</b></td>
+  </tr>
+  <tr>
+    <td><img src="assets/screenshots/dash-tasks.png" alt="多任务实时监控看板"></td>
+    <td><img src="assets/screenshots/dash-analytics.png" alt="全局用量与费用分析大盘"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>实时捕捉后台运行中任务、子代理进度、未读会话与一键跨会话跳转</em></td>
+    <td align="center"><em>支持多周期切换、分时/分天柱状图交互、Prompt 缓存命中率与单模型消耗核算</em></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><b>多账号额度与快照切换</b></td>
+    <td width="50%" align="center"><b>上下文门禁解锁与系统管理</b></td>
+  </tr>
+  <tr>
+    <td><img src="assets/screenshots/dash-accounts.png" alt="多账号额度与快照切换"></td>
+    <td><img src="assets/screenshots/dash-system.png" alt="上下文门禁解锁与系统管理"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>直观展示 5 小时 / 每周重置倒计时、各账号额度快照矩阵与一键无感切换</em></td>
+    <td align="center"><em>突破 256K 隐式上限、多档位上下文预设 (`256K`/`512K`/`900K`) 与在线 OTA 热升级</em></td>
+  </tr>
+</table>
 
 ---
 
-## 运行环境与依赖 (Requirements)
+### 2. 右侧常驻侧边栏（Auxiliary Pane Sidecar）
 
-* **宿主机环境**：Google Antigravity
-* **Node.js**：`>= 18.0`（桌面端插件运行时优先使用 Antigravity 内置 `node:sqlite`；独立运行或老版本环境可选系统 `sqlite3`）
-* **Python 3**：仅在需要使用「上下文窗口解锁」功能对二进制执行本地修补时要求本机已安装 `python3` / `python`
+<table width="100%">
+  <tr>
+    <td width="33%" align="center"><b>会话演进轨迹与压缩标记</b></td>
+    <td width="33%" align="center"><b>三维/四维构成与工具分布</b></td>
+    <td width="33%" align="center"><b>快捷账号额度与一键 OTA 升级</b></td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="assets/screenshots/side-session.png" alt="会话演进轨迹"></td>
+    <td valign="top"><img src="assets/screenshots/side-breakdown.png" alt="构成明细与工具分布"></td>
+    <td valign="top"><img src="assets/screenshots/side-update.png" alt="版本更新与热升级"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>环形窗口水位指示、演进曲线与压缩点定位</em></td>
+    <td align="center"><em>System Prompt、Tools、Chat 细分与工具频次统计</em></td>
+    <td align="center"><em>在线拉取 Release Notes，一键跨平台无感热重载</em></td>
+  </tr>
+</table>
 
 ---
 
-## 安装与分发 (Quick Start)
+## ⚡ 核心能力 (Key Features)
 
-克隆或下载解压本仓库后，在项目根目录执行对应平台的安装脚本：
+### 1. 左侧边栏全屏大看板 (MCP App Dashboard)
+* **365 天活跃热力图 (Activity Heatmap)**：
+  - 自动扫描本机全部会话归档库，绘制 GitHub 风格的 365 天单色热力格，实时统计连续活跃天数、最长连续天数、活跃日均消耗与年度总 Token。
+  - 鼠标悬停任意格子可查看当日生成次数、输入/输出 Token、Prompt 缓存命中率与核算费用。
+* **多任务监控看板 (Multi-Task Monitor Kanban)**：
+  - 实时抓取所有正在运行的任务会话、当前执行步骤（`steps`）、当前聚焦目标（`focus`）、子代理并发（`subagents`）及单会话预估费用。
+  - 独立「已完成·待查收」列，直观呈现已执行完毕但尚未审阅的会话，支持一键「跳转会话」或「标为已读」。
+* **多时间维度全局用量分析 (Analytics)**：
+  - 支持 **今天 / 昨天 / 近 3 天 / 近 7 天 / 近 30 天 / 自定义区间** 归档查询。
+  - 8 项核心指标看板：总 Token、输入、输出、Prompt 缓存命中率、预估费用、首字延迟 (TTFT)、正文速度 (tok/s) 与平均输入规模。
+  - 分时/分日交互柱状图、双视图（Token 用量占比 / Donut 费用环形占比）及全模型消耗明细表。
+* **多账号额度矩阵与快照管理 (Accounts & Quota)**：
+  - 自动提取当前账号的 **5 小时** 与 **每周 (Weekly)** 额度百分比、剩余比例及重置时间倒计时。
+  - 本地快照安全存储已登录账号，支持自定义别名备注、额度状态一键刷新与平滑热切换。
+* **上下文门禁解锁与预设管理 (System & Unlock)**：
+  - 动态检测桌面端 Language Server 与 CLI 运行状态。
+  - 支持 **`256K` (官方默认)**、**`512K` (均衡扩展)**、**`900K` (长上下文)** 档位切换，执行前自动 SHA-256 备份，随时一键完整还原。
+  - 内置 OTA 检查，发现新版本可在看板内直接查看 Release Notes 并一键完成跨平台覆盖与热重载。
+
+---
+
+### 2. 右侧辅助侧边栏 (Auxiliary Pane Sidecar)
+* **精确会话级上下文水线**：
+  - 优先接入 Language Server 原生 RPC 遥测数据，不可用时自动无缝回退至本地 Transcript 计算。
+  - 环形占用率仪表盘（`>60%` 警告 / `>80%` 危险），提供上下文健康度诊断。
+* **流式性能指标条**：
+  - 单行紧凑呈现当前会话的首字延迟（TTFT）、正文生成速度、总吞吐延迟与累计交互耗时。
+* **上下文轮次演进曲线 (Token Velocity)**：
+  - SVG 平滑折线图展示轮次增长斜率，自动识别并标出 **历史峰值**、**模型切换点** 与 **上下文自动压缩/裁剪节点**（附带缩减差值明细）。
+* **构成明细与工具占比**：
+  - 精确拆解系统提示词、工具定义、对话历史占比，并列出各内置 Tool（`read_file`、`run_command`、`edit_file` 等）的调用频次与体积估算。
+
+---
+
+## 🛠️ 运行环境要求 (Requirements)
+
+* **宿主应用**：Google Antigravity
+* **Node.js**：`>= 18.0`（插件运行时优先使用 Antigravity 内置 `node:sqlite`；独立终端运行时可选系统 `sqlite3`）
+* **Python 3**：仅在使用「上下文窗口解锁」修改本地 Go 二进制时需要系统具备 `python3` / `python`
+
+---
+
+## 🚀 快速安装 (Quick Start)
+
+克隆或下载解压本仓库后，在项目根目录下根据操作系统执行对应脚本：
 
 ### Windows (PowerShell)
 ```powershell
@@ -101,31 +167,35 @@
 chmod +x install.sh && ./install.sh
 ```
 
-安装脚本会自动完成以下工作：
-1. 环境预检（Antigravity 本地存储目录及 SQLite 读取能力检测）。
-2. 将插件安装至全局插件目录（`~/.gemini/config/plugins/agy-context`，Windows 为 `%USERPROFILE%\.gemini\config\plugins\agy-context`），并清理旧版遗留目录与冗余文件。
-3. 在 `~/.gemini/config/config.json` 中注册并启用 `"agy-context"`，同时尝试通过 Language Server RPC 自动热激活 Sidecar。
+> **安装程序会自动完成**：
+> 1. 本地存储路径、数据库与环境预检。
+> 2. 将轻量运行时文件安装至全局插件目录（`~/.gemini/config/plugins/agy-context`）。
+> 3. 自动在 `config.json` 中注册启用插件，并通知 Language Server 立即热拉起 Sidecar 与 MCP App 服务。
 
 ---
 
-## 唤出与使用
+## 💡 如何唤出与使用
 
-在 Antigravity 中可通过以下方式打开看板：
-1. **侧边栏原生直达**：点击 Antigravity 右上角 `...` 菜单 -> **`Extensions >`** -> 选择 **`Context Usage`**，即可在右侧 Auxiliary Pane 原生展开。
-2. **对话内直达链接**：在任意会话中点击或发送：  
-   `[⚡ 打开上下文监控看板](sidecar://agy-context/context-panel/)`
-3. **后台静默守护**：Sidecar 随 Antigravity 自动启动与保活，实时同步当前活跃会话与本地用量记录。
+安装完成后，无需重启即可在 Antigravity 中通过以下方式打开：
+
+1. **全屏主看板 (MCP App)**：
+   - 在左侧侧边栏点击 **Context Inspector** 图标；
+   - 或在任意会话输入或触发内置工具调用：`/mcp open_context_dashboard`。
+2. **右侧辅助诊断栏 (Auxiliary Pane)**：
+   - 点击 Antigravity 界面右上角 `...` 菜单 -> **`Extensions >`** -> 选择 **`Context Usage`**；
+   - 或在会话内直接点击专属协议链接：`[⚡ 打开上下文监控看板](sidecar://agy-context/context-panel/)`。
 
 ---
 
-## 自定义模型单价 (可选)
+## 💰 自定义模型计费单价 (可选)
 
-如需覆盖内置的 OpenRouter 参考单价或新增私有模型费率，可创建或编辑 `~/.gemini/antigravity/pricing_config.json`（单位：USD / 1M tokens）：
+插件内置了对齐 OpenRouter 的最新主流模型费率（覆盖 Gemini 4 Neon / Carbon / Argon / Hydrogen、Claude Sonnet/Opus 5.5 / 4.6、GPT-OSS 等）。如需覆盖单价或添加自定义私有模型，可创建或编辑 `~/.gemini/antigravity/pricing_config.json`（单位：USD / 1M tokens）：
 
 ```json
 {
   "rates": {
     "gemini-4-neon": { "input": 3.00, "output": 15.00, "cached": 0.15 },
+    "claude-sonnet-5-5-high": { "input": 3.00, "output": 15.00, "cached": 0.30 },
     "my-custom-model": { "input": 1.00, "output": 5.00, "cached": 0.10 }
   }
 }
@@ -133,25 +203,21 @@ chmod +x install.sh && ./install.sh
 
 ---
 
-## 一键干净卸载
+## 🗑️ 一键干净卸载
 
-如需完整移除插件，请在项目或插件目录执行卸载脚本（如曾使用过「上下文窗口解锁」，建议卸载前先在面板解锁弹窗中点击 **「还原备份」** 恢复官方原始二进制）：
+如果需要完整移除插件，可在本仓库或插件安装目录下运行卸载脚本：
 
 * **Windows**：`.\uninstall.ps1`
 * **macOS / Linux**：`./uninstall.sh`
 
-卸载脚本会自动通知 Language Server 停用并注销 `agy-context/context-panel` Sidecar，清理插件与遗留数据目录，并移除 `~/.gemini/config/config.json` 中的注册项。
+> [!TIP]
+> 若曾执行过「上下文窗口解锁」，建议在卸载前先在面板的系统页点击 **「还原备份」** 恢复官方原始二进制文件。
 
 ---
 
-## License & Credits
+## 📄 License & 致谢
 
-* **Author**: [q1u](https://github.com/q1uuuu)
-* **Repository**: [https://github.com/q1uuuu/agy-context](https://github.com/q1uuuu/agy-context)
-* **Platform**: Google Antigravity
-* **License**: [Apache License 2.0](LICENSE) - Copyright (c) 2026 q1u
-
----
-
-## 致谢与交流
-* **[Linuxdo](https://linux.do)**
+* **作者**: [q1u](https://github.com/q1uuuu)
+* **代码仓库**: [https://github.com/q1uuuu/agy-context](https://github.com/q1uuuu/agy-context)
+* **开源协议**: [Apache License 2.0](LICENSE)
+* **交流与致谢**: 感谢 [Linuxdo](https://linux.do) 社区伙伴们的反馈与支持。
