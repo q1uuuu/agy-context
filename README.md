@@ -31,25 +31,6 @@
 
 ### 1. 全屏主看板（左侧边栏 MCP App Dashboard）
 
-````carousel
-![汇总大看板（明亮模式）](assets/screenshots/dash-overview.png)
-<!-- slide -->
-![汇总大看板（暗色模式）](assets/screenshots/dash-overview-dark.png)
-<!-- slide -->
-![多任务实时监控看板](assets/screenshots/dash-tasks.png)
-<!-- slide -->
-![多任务实时监控看板（暗色模式）](assets/screenshots/dash-tasks-dark.png)
-<!-- slide -->
-![全局 Token 与费用分析大盘](assets/screenshots/dash-analytics.png)
-<!-- slide -->
-![模型费用占比分布视图](assets/screenshots/dash-analytics-cost.png)
-<!-- slide -->
-![会话诊断与历史演进回溯](assets/screenshots/dash-sessions.png)
-<!-- slide -->
-![多账号额度与快照管理](assets/screenshots/dash-accounts.png)
-<!-- slide -->
-![上下文门禁解锁与系统升级](assets/screenshots/dash-system.png)
-````
 
 <p align="center">
   <img src="assets/screenshots/dash-overview.png" alt="汇总大看板" width="100%">
