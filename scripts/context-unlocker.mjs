@@ -30,6 +30,7 @@ export const PRESET_LIMITS = {
 };
 
 let cachedPythonCmd = null;
+let inFlightPythonPromise = null;
 let targetBinariesCache = null;
 const appVersionCache = new Map();
 const unlockInspectCache = new Map();
@@ -40,23 +41,7 @@ export function clearUnlockCaches() {
   unlockInspectCache.clear();
 }
 
-function getBinaryStatSig(filePath) {
-  try {
-    const st = fs.statSync(filePath);
-    return `${st.mtimeMs}:${st.size}`;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Resolves an active, working Python 3 executable across platforms.
- * Handles Windows Store app execution aliases, py launcher, and custom installation paths.
- * @returns {string} Executable command or absolute path
- */
-export function resolvePython() {
-  if (cachedPythonCmd) return cachedPythonCmd;
-
+function getPythonCandidates() {
   const isWin = process.platform === 'win32';
   const candidates = [];
 
@@ -77,16 +62,53 @@ export function resolvePython() {
   }
 
   candidates.push('python3', 'python', 'py', 'python3.12');
+  return candidates;
+}
 
-  for (const cmd of candidates) {
+function execFileTextAsync(cmd, args, timeout = 3000) {
+  return new Promise((resolve) => {
+    cp.execFile(cmd, args, {
+      timeout,
+      encoding: 'utf8',
+      windowsHide: true
+    }, (err, stdout, stderr) => {
+      if (err) {
+        resolve('');
+        return;
+      }
+      resolve(`${stdout || ''}\n${stderr || ''}`.trim());
+    });
+  });
+}
+
+function getBinaryStatSig(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves an active, working Python 3 executable across platforms.
+ * Handles Windows Store app execution aliases, py launcher, and custom installation paths.
+ * @returns {string} Executable command or absolute path
+ */
+export function resolvePython() {
+  if (cachedPythonCmd) return cachedPythonCmd;
+
+  const isWin = process.platform === 'win32';
+  for (const cmd of getPythonCandidates()) {
     try {
       if (cmd.includes(path.sep) && !fs.existsSync(cmd)) continue;
-      const res = cp.execSync(`"${cmd}" --version`, {
+      const res = cp.execFileSync(cmd, ['--version'], {
         timeout: 2500,
         encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
       });
-      if (res && (res.includes('Python 3') || res.includes('Python'))) {
+      if (res && res.includes('Python')) {
         cachedPythonCmd = cmd;
         return cmd;
       }
@@ -95,6 +117,31 @@ export function resolvePython() {
 
   cachedPythonCmd = isWin ? 'python' : 'python3';
   return cachedPythonCmd;
+}
+
+export async function resolvePythonAsync() {
+  if (cachedPythonCmd) return cachedPythonCmd;
+  if (inFlightPythonPromise) return inFlightPythonPromise;
+
+  const isWin = process.platform === 'win32';
+  inFlightPythonPromise = (async () => {
+    for (const cmd of getPythonCandidates()) {
+      if (cmd.includes(path.sep) && !fs.existsSync(cmd)) continue;
+      const out = await execFileTextAsync(cmd, ['--version'], 2500);
+      if (out && out.includes('Python')) {
+        cachedPythonCmd = cmd;
+        return cmd;
+      }
+    }
+    cachedPythonCmd = isWin ? 'python' : 'python3';
+    return cachedPythonCmd;
+  })();
+
+  try {
+    return await inFlightPythonPromise;
+  } finally {
+    inFlightPythonPromise = null;
+  }
 }
 
 /**
@@ -133,16 +180,16 @@ export function detectAppVersion(binaryPath, isDesktop) {
   if (!binaryPath || !fs.existsSync(binaryPath)) return null;
 
   const statSig = getBinaryStatSig(binaryPath);
-  const cacheKey = statSig ? `${binaryPath}|${isDesktop ? 'desktop' : 'cli'}|${statSig}` : null;
-  if (cacheKey && appVersionCache.has(cacheKey)) {
-    return appVersionCache.get(cacheKey);
+  const slotKey = `${isDesktop ? 'desktop' : 'cli'}|${binaryPath}`;
+  const cached = appVersionCache.get(slotKey);
+  if (statSig && cached && cached.sig === statSig) {
+    return cached.value;
   }
 
   let detected = null;
   try {
     if (isDesktop) {
       if (process.platform === 'darwin') {
-        // /Applications/Antigravity.app/Contents/Resources/bin/language_server -> ../../Info.plist
         const plistPath = path.resolve(path.dirname(binaryPath), '..', '..', 'Info.plist');
         if (fs.existsSync(plistPath)) {
           const content = fs.readFileSync(plistPath, 'utf8');
@@ -150,18 +197,17 @@ export function detectAppVersion(binaryPath, isDesktop) {
           if (m && m[1]) detected = m[1].trim();
         }
       } else if (process.platform === 'win32') {
-        // .../antigravity/resources/bin/language_server.exe -> ../../Antigravity.exe
         const exePath = path.resolve(path.dirname(binaryPath), '..', '..', 'Antigravity.exe');
         if (fs.existsSync(exePath)) {
           const escaped = exePath.replace(/'/g, "''");
-          const ver = cp.execSync(
-            `powershell -NoProfile -Command "(Get-Item -LiteralPath '${escaped}').VersionInfo.ProductVersion"`,
+          const ver = cp.execFileSync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', `(Get-Item -LiteralPath '${escaped}').VersionInfo.ProductVersion`],
             { timeout: 3000, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
           ).trim();
           if (ver) detected = ver.replace(/\.0$/, '');
         }
       } else {
-        // Linux: check resources/app/package.json or ../package.json
         const pkgCandidates = [
           path.resolve(path.dirname(binaryPath), '..', 'app', 'package.json'),
           path.resolve(path.dirname(binaryPath), '..', '..', 'package.json')
@@ -177,7 +223,6 @@ export function detectAppVersion(binaryPath, isDesktop) {
         }
       }
     } else {
-      // agy CLI
       const out = cp.execFileSync(binaryPath, ['--version'], {
         timeout: 2500,
         encoding: 'utf8',
@@ -190,8 +235,68 @@ export function detectAppVersion(binaryPath, isDesktop) {
     }
   } catch (e) {}
 
-  if (cacheKey) {
-    appVersionCache.set(cacheKey, detected);
+  if (statSig) {
+    appVersionCache.set(slotKey, { sig: statSig, value: detected });
+  }
+  return detected;
+}
+
+export async function detectAppVersionAsync(binaryPath, isDesktop) {
+  if (!binaryPath || !fs.existsSync(binaryPath)) return null;
+
+  const statSig = getBinaryStatSig(binaryPath);
+  const slotKey = `${isDesktop ? 'desktop' : 'cli'}|${binaryPath}`;
+  const cached = appVersionCache.get(slotKey);
+  if (statSig && cached && cached.sig === statSig) {
+    return cached.value;
+  }
+
+  let detected = null;
+  try {
+    if (isDesktop) {
+      if (process.platform === 'darwin') {
+        const plistPath = path.resolve(path.dirname(binaryPath), '..', '..', 'Info.plist');
+        if (fs.existsSync(plistPath)) {
+          const content = fs.readFileSync(plistPath, 'utf8');
+          const m = content.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+          if (m && m[1]) detected = m[1].trim();
+        }
+      } else if (process.platform === 'win32') {
+        const exePath = path.resolve(path.dirname(binaryPath), '..', '..', 'Antigravity.exe');
+        if (fs.existsSync(exePath)) {
+          const escaped = exePath.replace(/'/g, "''");
+          const ver = await execFileTextAsync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', `(Get-Item -LiteralPath '${escaped}').VersionInfo.ProductVersion`],
+            3000
+          );
+          if (ver) detected = ver.split(/\r?\n/)[0].trim().replace(/\.0$/, '');
+        }
+      } else {
+        const pkgCandidates = [
+          path.resolve(path.dirname(binaryPath), '..', 'app', 'package.json'),
+          path.resolve(path.dirname(binaryPath), '..', '..', 'package.json')
+        ];
+        for (const p of pkgCandidates) {
+          if (fs.existsSync(p)) {
+            const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+            if (pkg.version) {
+              detected = String(pkg.version).trim();
+              break;
+            }
+          }
+        }
+      }
+    } else {
+      const out = await execFileTextAsync(binaryPath, ['--version'], 2500);
+      const m = out.match(/(\d+\.\d+\.\d+[^\s]*)/);
+      if (m) detected = m[1];
+      else if (out) detected = out.split(/\r?\n/)[0].trim();
+    }
+  } catch (e) {}
+
+  if (statSig) {
+    appVersionCache.set(slotKey, { sig: statSig, value: detected });
   }
   return detected;
 }
@@ -362,8 +467,8 @@ export function resolveTargetBinaries(forceRefresh = false) {
  * @param {number|null} targetLimit
  * @returns {Promise<{output: string, isUnlockedAtPreset: boolean, isOfficialUnpatched: boolean, isPatchedAny: boolean}>}
  */
-function runPatchDryRun(binaryPath, targetLimit) {
-  const py = resolvePython();
+async function runPatchDryRun(binaryPath, targetLimit) {
+  const py = await resolvePythonAsync();
   const args = [AGY_PATCH_PY, '--binary', binaryPath, '--dry-run'];
   if (targetLimit && targetLimit > 0) {
     args.push('--limit', String(targetLimit));
@@ -372,7 +477,7 @@ function runPatchDryRun(binaryPath, targetLimit) {
   }
 
   return new Promise((resolve) => {
-    cp.execFile(py, args, { timeout: 15000 }, (err, stdout, stderr) => {
+    cp.execFile(py, args, { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
       const output = `${stdout || ''}\n${stderr || ''}`.trim();
       const gate3bPatched = output.includes('[=] [Gate 3B]');
       const gate3bUnpatched = output.includes('[*] [Gate 3B]');
@@ -419,13 +524,16 @@ export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
   const statSig = getBinaryStatSig(binaryPath);
   const meta = readBackupMeta()[key];
   const bakSig = meta?.backupPath ? (getBinaryStatSig(meta.backupPath) || 'missing') : 'none';
-  const cacheKey = statSig ? `${key}|${binaryPath}|${statSig}|${preset.preset}|${limitArg}|${bakSig}` : null;
-  if (cacheKey && unlockInspectCache.has(cacheKey)) {
-    return unlockInspectCache.get(cacheKey);
+  const cacheSig = statSig ? `${binaryPath}|${statSig}|${preset.preset}|${limitArg}|${bakSig}` : null;
+  const cached = unlockInspectCache.get(key);
+  if (cacheSig && cached && cached.sig === cacheSig) {
+    return cached.result;
   }
 
-  const dry = await runPatchDryRun(binaryPath, limitArg);
-  const appVersion = detectAppVersion(binaryPath, key === 'desktop');
+  const [dry, appVersion] = await Promise.all([
+    runPatchDryRun(binaryPath, limitArg),
+    detectAppVersionAsync(binaryPath, key === 'desktop')
+  ]);
 
   // Check if a valid version-bound backup exists for this binary
   let hasValidBackup = false;
@@ -444,8 +552,8 @@ export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
     hasBackup: hasValidBackup,
     appVersion
   };
-  if (cacheKey) {
-    unlockInspectCache.set(cacheKey, result);
+  if (cacheSig) {
+    unlockInspectCache.set(key, { sig: cacheSig, result });
   }
   return result;
 }
@@ -511,11 +619,11 @@ function safeReplaceBinary(srcFile, dstFile) {
  * @param {boolean} isOfficialUnpatched
  * @returns {{ refreshed: boolean, appVersion: string|null, origSha256: string|null }}
  */
-function ensureVersionSafeBackup(item, isOfficialUnpatched) {
+async function ensureVersionSafeBackup(item, isOfficialUnpatched) {
   const metaAll = readBackupMeta();
   const existing = metaAll[item.key];
   const currentSha = computeFileSha256(item.path);
-  const appVersion = detectAppVersion(item.path, item.isDesktop);
+  const appVersion = await detectAppVersionAsync(item.path, item.isDesktop);
 
   if (!isOfficialUnpatched) {
     // Binary is already patched (e.g. changing 512K -> 900K). Keep the clean original backup untouched.
@@ -585,7 +693,7 @@ export async function applyUnlock(target = 'all') {
 
   const results = [];
   let allSuccess = true;
-  const py = resolvePython();
+  const py = await resolvePythonAsync();
   const preset = getSavedPreset();
 
   for (const item of targets) {
@@ -593,14 +701,14 @@ export async function applyUnlock(target = 'all') {
 
     // 1. Check whether target is clean official unpatched; if so, create/refresh version-bound backup
     const preCheck = await runPatchDryRun(item.path, preset.targetLimit ?? 0);
-    const bakInfo = ensureVersionSafeBackup(item, preCheck.isOfficialUnpatched);
+    const bakInfo = await ensureVersionSafeBackup(item, preCheck.isOfficialUnpatched);
 
     // 2. Patch binary in-place (skip legacy .bak next to binary; backups live cleanly in BACKUPS_DIR)
     const res = await new Promise((resolve) => {
       const args = [AGY_PATCH_PY, '--binary', item.path, '--in-place', '--no-backup'];
       args.push('--limit', String(preset.targetLimit || 512000));
 
-      cp.execFile(py, args, { timeout: 30000 }, (err, stdout, stderr) => {
+      cp.execFile(py, args, { timeout: 30000, windowsHide: true }, (err, stdout, stderr) => {
         const out = `${stdout || ''}\n${stderr || ''}`.trim();
         if (err && !out.includes('all gates already unlocked')) {
           resolve({ success: false, name: item.name, output: out, error: err.message });
@@ -674,7 +782,7 @@ export async function restoreOriginal(target = 'all') {
     for (const item of targets) {
       cleanupStaleTempFiles(item.path);
 
-      const currentVersion = detectAppVersion(item.path, item.isDesktop);
+      const currentVersion = await detectAppVersionAsync(item.path, item.isDesktop);
       const currentSha = computeFileSha256(item.path);
       const dry = await runPatchDryRun(item.path, 0);
 

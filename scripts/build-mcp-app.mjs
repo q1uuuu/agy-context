@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const SRC_DIR = path.join(ROOT, 'mcp-app', 'src');
+const THEME_CSS = path.join(ROOT, 'assets', 'theme.css');
 const VENDOR_SDK = path.join(ROOT, 'mcp-app', 'vendor', 'ext-apps-lite.mjs');
 const OUT_HTML = path.join(ROOT, 'mcp-app', 'dashboard.html');
 
@@ -70,7 +71,8 @@ function prepareSdkBody(rawSdk) {
 }
 
 const template = trimHtmlSafely(fs.readFileSync(path.join(SRC_DIR, 'template.html'), 'utf8'));
-const css = trimCssSafely(fs.readFileSync(path.join(SRC_DIR, 'styles.css'), 'utf8'));
+const themeCss = fs.existsSync(THEME_CSS) ? fs.readFileSync(THEME_CSS, 'utf8') : '';
+const css = trimCssSafely(`${themeCss}\n${fs.readFileSync(path.join(SRC_DIR, 'styles.css'), 'utf8')}`);
 const sdkRaw = fs.readFileSync(VENDOR_SDK, 'utf8');
 const appRaw = fs.readFileSync(path.join(SRC_DIR, 'app.js'), 'utf8');
 

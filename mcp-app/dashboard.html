@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>Antigravity Context Inspector</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans:ital,wght@0,400..700;1,400..700&family=Google+Sans+Code:ital,wght@0,300..800;1,300..800&family=Google+Sans+Flex:ROND,opsz,slnt,wdth,wght@0..100,6..144,-10..0,92..100,100..1000&family=Noto+Sans+SC:wght@400..700&display=swap" rel="stylesheet">
 <style>:root,
 :root.dark,
 :root[data-theme="dark"] {
@@ -21,6 +24,8 @@ color-scheme: light dark;
 --sidebar-ring: var(--ring);
 --card: var(--color-background-secondary, oklch(0.175 0 0));
 --card-foreground: var(--color-text-primary, oklch(0.985 0 0));
+--card-hover: color-mix(in oklch, var(--foreground) 8%, var(--card));
+--card-subtle: color-mix(in oklch, var(--foreground) 4.5%, var(--background));
 --popover: var(--color-background-secondary, oklch(0.185 0 0));
 --popover-foreground: var(--foreground);
 --primary: oklch(0.922 0 0);
@@ -31,15 +36,64 @@ color-scheme: light dark;
 --muted-foreground: var(--color-text-secondary, oklch(0.708 0 0));
 --accent: color-mix(in oklch, var(--foreground) 10%, var(--background));
 --accent-foreground: var(--foreground);
---destructive: oklch(0.67 0.17 25);
---destructive-foreground: oklch(0.985 0 0);
 --border: var(--color-border-primary, color-mix(in oklch, var(--foreground) 12%, transparent));
 --border-subtle: var(--color-border-secondary, color-mix(in oklch, var(--foreground) 6%, transparent));
 --input: color-mix(in oklch, var(--foreground) 14%, transparent);
---brand: oklch(0.72 0.17 286);
---brand-foreground: oklch(0.985 0 0);
---brand-soft: color-mix(in oklch, var(--brand) 14%, transparent);
 --ring: oklch(0.556 0 0);
+--onyx-well: var(--muted);
+--onyx-key: color-mix(in oklch, var(--foreground) 7%, var(--card));
+--onyx-key-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.22);
+--onyx-selected: var(--card);
+--card-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.24);
+--pie-unfilled: color-mix(in oklch, var(--foreground) 12%, transparent);
+--meter-high: oklch(0.95 0 0);
+--meter-mid: oklch(0.68 0 0);
+--meter-low: oklch(0.44 0 0);
+--meter-empty: oklch(0.28 0 0);
+--brand: oklch(0.922 0 0);
+--brand-foreground: oklch(0.205 0 0);
+--brand-soft: color-mix(in oklch, var(--brand) 12%, transparent);
+--destructive: oklch(0.78 0 0);
+--destructive-foreground: oklch(0.145 0 0);
+--status-ok: oklch(0.922 0 0);
+--status-ok-soft: color-mix(in oklch, var(--status-ok) 12%, transparent);
+--status-warn: oklch(0.66 0 0);
+--status-warn-soft: color-mix(in oklch, var(--status-warn) 12%, transparent);
+--status-crit: oklch(0.74 0 0);
+--status-crit-soft: color-mix(in oklch, var(--status-crit) 14%, transparent);
+--status-running: oklch(0.82 0 0);
+--status-running-soft: color-mix(in oklch, var(--status-running) 12%, transparent);
+--status-info: var(--status-running);
+--status-info-soft: var(--status-running-soft);
+--accent-green: oklch(0.72 0.17 152);
+--accent-green-soft: color-mix(in oklch, var(--accent-green) 14%, transparent);
+--accent-blue: oklch(0.70 0.16 250);
+--accent-blue-soft: color-mix(in oklch, var(--accent-blue) 14%, transparent);
+--accent-red: oklch(0.68 0.19 25);
+--accent-red-soft: color-mix(in oklch, var(--accent-red) 14%, transparent);
+--task-running: var(--accent-green);
+--task-running-soft: var(--accent-green-soft);
+--task-done: var(--accent-blue);
+--task-done-soft: var(--accent-blue-soft);
+--chart-1: oklch(0.92 0 0);
+--chart-2: oklch(0.76 0 0);
+--chart-3: oklch(0.60 0 0);
+--chart-4: oklch(0.46 0 0);
+--chart-5: oklch(0.34 0 0);
+--chart-track: color-mix(in oklch, var(--foreground) 10%, var(--background));
+--bar-1: oklch(0.42 0 0);
+--bar-2: oklch(0.56 0 0);
+--bar-3: oklch(0.70 0 0);
+--bar-4: oklch(0.84 0 0);
+--bar-sys: var(--bar-1);
+--bar-tool: var(--bar-2);
+--bar-user: var(--bar-3);
+--bar-model: var(--bar-4);
+--heat-0: var(--muted);
+--heat-1: oklch(0.28 0 0);
+--heat-2: oklch(0.46 0 0);
+--heat-3: oklch(0.68 0 0);
+--heat-4: oklch(0.90 0 0);
 --radius-xs: 4px;
 --radius-sm: 6px;
 --radius-md: 8px;
@@ -47,38 +101,13 @@ color-scheme: light dark;
 --radius-xl: 12px;
 --radius-full: 9999px;
 --radius: 8px;
---status-ok: oklch(0.69 0.12 152);
---status-ok-soft: color-mix(in oklch, var(--status-ok) 14%, transparent);
---status-warn: oklch(0.75 0.16 45);
---status-warn-soft: color-mix(in oklch, var(--status-warn) 14%, transparent);
---status-crit: oklch(0.67 0.17 25);
---status-crit-soft: color-mix(in oklch, var(--status-crit) 14%, transparent);
---status-running: oklch(0.70 0.14 250);
---status-running-soft: color-mix(in oklch, var(--status-running) 14%, transparent);
---status-info: var(--status-running);
---status-info-soft: var(--status-running-soft);
---chart-1: oklch(0.92 0 0);
---chart-2: oklch(0.76 0 0);
---chart-3: oklch(0.60 0 0);
---chart-4: oklch(0.46 0 0);
---chart-5: oklch(0.34 0 0);
---chart-track: color-mix(in oklch, var(--foreground) 10%, var(--background));
---bar-1: oklch(0.45 0.01 260);
---bar-2: oklch(0.57 0.01 260);
---bar-3: oklch(0.69 0.01 260);
---bar-4: oklch(0.81 0.01 260);
---heat-0: var(--muted);
---heat-1: oklch(0.30 0.06 285);
---heat-2: oklch(0.43 0.11 285);
---heat-3: oklch(0.57 0.16 286);
---heat-4: oklch(0.72 0.18 286);
 --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.24);
 --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.35), 0 1px 2px -1px rgba(0, 0, 0, 0.35);
---shadow-lg: 0 10px 30px -6px rgba(0, 0, 0, 0.55), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+--shadow-lg: 0 12px 30px -6px rgba(0, 0, 0, 0.5);
 --scrollbar-thumb: color-mix(in oklch, var(--muted-foreground) 32%, transparent);
 --scrollbar-track: transparent;
---font-sans: "Google Sans Flex", "Google Sans", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
---font-mono: "Google Sans Code", "Google Sans", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+--font-sans: "Google Sans Flex", "Google Sans", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+--font-mono: "Google Sans Code", "Google Sans", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Noto Sans SC", monospace;
 scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 accent-color: var(--primary);
 }
@@ -96,6 +125,8 @@ color-scheme: light;
 --sidebar-ring: var(--ring);
 --card: var(--color-background-secondary, oklch(1 0 0));
 --card-foreground: var(--color-text-primary, oklch(0.145 0 0));
+--card-hover: color-mix(in oklch, var(--foreground) 4.5%, var(--background));
+--card-subtle: color-mix(in oklch, var(--foreground) 4.2%, var(--background));
 --popover: var(--color-background-primary, oklch(1 0 0));
 --popover-foreground: var(--foreground);
 --primary: oklch(0.205 0 0);
@@ -106,40 +137,64 @@ color-scheme: light;
 --muted-foreground: var(--color-text-secondary, oklch(0.556 0 0));
 --accent: color-mix(in oklch, var(--foreground) 6%, var(--background));
 --accent-foreground: var(--foreground);
---destructive: oklch(0.56 0.18 25);
---destructive-foreground: oklch(0.985 0 0);
 --border: var(--color-border-primary, color-mix(in oklch, var(--foreground) 10%, transparent));
 --border-subtle: var(--color-border-secondary, color-mix(in oklch, var(--foreground) 5%, transparent));
 --input: color-mix(in oklch, var(--foreground) 12%, transparent);
---brand: oklch(0.55 0.21 285);
+--ring: oklch(0.708 0 0);
+--onyx-well: var(--muted);
+--onyx-key: var(--card);
+--onyx-key-shadow: 0 1px 2px 0 rgba(9, 9, 11, 0.05);
+--onyx-selected: var(--card);
+--card-shadow: 0 1px 2px 0 rgba(9, 9, 11, 0.04);
+--pie-unfilled: color-mix(in oklch, var(--foreground) 11%, transparent);
+--meter-high: oklch(0.18 0 0);
+--meter-mid: oklch(0.46 0 0);
+--meter-low: oklch(0.70 0 0);
+--meter-empty: oklch(0.84 0 0);
+--brand: oklch(0.205 0 0);
 --brand-foreground: oklch(0.985 0 0);
 --brand-soft: color-mix(in oklch, var(--brand) 10%, transparent);
---ring: oklch(0.708 0 0);
---status-ok: oklch(0.52 0.12 152);
---status-ok-soft: color-mix(in oklch, var(--status-ok) 12%, transparent);
---status-warn: oklch(0.66 0.19 42);
---status-warn-soft: color-mix(in oklch, var(--status-warn) 12%, transparent);
---status-crit: oklch(0.56 0.18 25);
---status-crit-soft: color-mix(in oklch, var(--status-crit) 10%, transparent);
---status-running: oklch(0.55 0.16 250);
---status-running-soft: color-mix(in oklch, var(--status-running) 12%, transparent);
+--destructive: oklch(0.28 0 0);
+--destructive-foreground: oklch(0.985 0 0);
+--status-ok: oklch(0.205 0 0);
+--status-ok-soft: color-mix(in oklch, var(--status-ok) 10%, transparent);
+--status-warn: oklch(0.48 0 0);
+--status-warn-soft: color-mix(in oklch, var(--status-warn) 10%, transparent);
+--status-crit: oklch(0.36 0 0);
+--status-crit-soft: color-mix(in oklch, var(--status-crit) 12%, transparent);
+--status-running: oklch(0.28 0 0);
+--status-running-soft: color-mix(in oklch, var(--status-running) 10%, transparent);
 --status-info: var(--status-running);
 --status-info-soft: var(--status-running-soft);
+--accent-green: oklch(0.58 0.16 152);
+--accent-green-soft: color-mix(in oklch, var(--accent-green) 12%, transparent);
+--accent-blue: oklch(0.56 0.17 255);
+--accent-blue-soft: color-mix(in oklch, var(--accent-blue) 12%, transparent);
+--accent-red: oklch(0.56 0.20 25);
+--accent-red-soft: color-mix(in oklch, var(--accent-red) 12%, transparent);
+--task-running: var(--accent-green);
+--task-running-soft: var(--accent-green-soft);
+--task-done: var(--accent-blue);
+--task-done-soft: var(--accent-blue-soft);
 --chart-1: oklch(0.18 0 0);
 --chart-2: oklch(0.36 0 0);
 --chart-3: oklch(0.52 0 0);
 --chart-4: oklch(0.67 0 0);
 --chart-5: oklch(0.80 0 0);
 --chart-track: color-mix(in oklch, var(--foreground) 8%, var(--background));
---bar-1: oklch(0.28 0.01 260);
---bar-2: oklch(0.43 0.01 260);
---bar-3: oklch(0.57 0.01 260);
---bar-4: oklch(0.72 0.01 260);
+--bar-1: oklch(0.22 0 0);
+--bar-2: oklch(0.40 0 0);
+--bar-3: oklch(0.58 0 0);
+--bar-4: oklch(0.76 0 0);
+--bar-sys: var(--bar-1);
+--bar-tool: var(--bar-2);
+--bar-user: var(--bar-3);
+--bar-model: var(--bar-4);
 --heat-0: var(--muted);
---heat-1: oklch(0.92 0.05 286);
---heat-2: oklch(0.81 0.11 286);
---heat-3: oklch(0.68 0.17 285);
---heat-4: oklch(0.54 0.21 285);
+--heat-1: oklch(0.88 0 0);
+--heat-2: oklch(0.70 0 0);
+--heat-3: oklch(0.48 0 0);
+--heat-4: oklch(0.20 0 0);
 --shadow-xs: 0 1px 2px 0 rgba(9, 9, 11, 0.05);
 --shadow-sm: 0 1px 3px 0 rgba(9, 9, 11, 0.07), 0 1px 2px -1px rgba(9, 9, 11, 0.05);
 --shadow-lg: 0 10px 28px -6px rgba(9, 9, 11, 0.14), 0 4px 10px -4px rgba(9, 9, 11, 0.08);
@@ -147,6 +202,7 @@ color-scheme: light;
 }
 @media (prefers-color-scheme: light) {
 :root:not([data-theme="dark"]):not(.dark) {
+color-scheme: light;
 --background: var(--color-background-primary, oklch(1 0 0));
 --foreground: var(--color-text-primary, oklch(0.145 0 0));
 --sidebar: var(--color-background-tertiary, oklch(0.975 0 0));
@@ -159,6 +215,8 @@ color-scheme: light;
 --sidebar-ring: var(--ring);
 --card: var(--color-background-secondary, oklch(1 0 0));
 --card-foreground: var(--color-text-primary, oklch(0.145 0 0));
+--card-hover: color-mix(in oklch, var(--foreground) 4.5%, var(--background));
+--card-subtle: color-mix(in oklch, var(--foreground) 4.2%, var(--background));
 --popover: var(--color-background-primary, oklch(1 0 0));
 --popover-foreground: var(--foreground);
 --primary: oklch(0.205 0 0);
@@ -169,60 +227,69 @@ color-scheme: light;
 --muted-foreground: var(--color-text-secondary, oklch(0.556 0 0));
 --accent: color-mix(in oklch, var(--foreground) 6%, var(--background));
 --accent-foreground: var(--foreground);
---destructive: oklch(0.56 0.18 25);
---destructive-foreground: oklch(0.985 0 0);
 --border: var(--color-border-primary, color-mix(in oklch, var(--foreground) 10%, transparent));
 --border-subtle: var(--color-border-secondary, color-mix(in oklch, var(--foreground) 5%, transparent));
 --input: color-mix(in oklch, var(--foreground) 12%, transparent);
---brand: oklch(0.55 0.21 285);
+--ring: oklch(0.708 0 0);
+--onyx-well: var(--muted);
+--onyx-key: var(--card);
+--onyx-key-shadow: 0 1px 2px 0 rgba(9, 9, 11, 0.05);
+--onyx-selected: var(--card);
+--card-shadow: 0 1px 2px 0 rgba(9, 9, 11, 0.04);
+--pie-unfilled: color-mix(in oklch, var(--foreground) 11%, transparent);
+--meter-high: oklch(0.18 0 0);
+--meter-mid: oklch(0.46 0 0);
+--meter-low: oklch(0.70 0 0);
+--meter-empty: oklch(0.84 0 0);
+--brand: oklch(0.205 0 0);
 --brand-foreground: oklch(0.985 0 0);
 --brand-soft: color-mix(in oklch, var(--brand) 10%, transparent);
---ring: oklch(0.708 0 0);
---status-ok: oklch(0.52 0.12 152);
---status-ok-soft: color-mix(in oklch, var(--status-ok) 12%, transparent);
---status-warn: oklch(0.66 0.19 42);
---status-warn-soft: color-mix(in oklch, var(--status-warn) 12%, transparent);
---status-crit: oklch(0.56 0.18 25);
---status-crit-soft: color-mix(in oklch, var(--status-crit) 10%, transparent);
---status-running: oklch(0.55 0.16 250);
---status-running-soft: color-mix(in oklch, var(--status-running) 12%, transparent);
+--destructive: oklch(0.28 0 0);
+--destructive-foreground: oklch(0.985 0 0);
+--status-ok: oklch(0.205 0 0);
+--status-ok-soft: color-mix(in oklch, var(--status-ok) 10%, transparent);
+--status-warn: oklch(0.48 0 0);
+--status-warn-soft: color-mix(in oklch, var(--status-warn) 10%, transparent);
+--status-crit: oklch(0.36 0 0);
+--status-crit-soft: color-mix(in oklch, var(--status-crit) 12%, transparent);
+--status-running: oklch(0.28 0 0);
+--status-running-soft: color-mix(in oklch, var(--status-running) 10%, transparent);
 --status-info: var(--status-running);
 --status-info-soft: var(--status-running-soft);
+--accent-green: oklch(0.58 0.16 152);
+--accent-green-soft: color-mix(in oklch, var(--accent-green) 12%, transparent);
+--accent-blue: oklch(0.56 0.17 255);
+--accent-blue-soft: color-mix(in oklch, var(--accent-blue) 12%, transparent);
+--accent-red: oklch(0.56 0.20 25);
+--accent-red-soft: color-mix(in oklch, var(--accent-red) 12%, transparent);
+--task-running: var(--accent-green);
+--task-running-soft: var(--accent-green-soft);
+--task-done: var(--accent-blue);
+--task-done-soft: var(--accent-blue-soft);
 --chart-1: oklch(0.18 0 0);
 --chart-2: oklch(0.36 0 0);
 --chart-3: oklch(0.52 0 0);
 --chart-4: oklch(0.67 0 0);
 --chart-5: oklch(0.80 0 0);
 --chart-track: color-mix(in oklch, var(--foreground) 8%, var(--background));
---bar-1: oklch(0.28 0.01 260);
---bar-2: oklch(0.43 0.01 260);
---bar-3: oklch(0.57 0.01 260);
---bar-4: oklch(0.72 0.01 260);
+--bar-1: oklch(0.22 0 0);
+--bar-2: oklch(0.40 0 0);
+--bar-3: oklch(0.58 0 0);
+--bar-4: oklch(0.76 0 0);
+--bar-sys: var(--bar-1);
+--bar-tool: var(--bar-2);
+--bar-user: var(--bar-3);
+--bar-model: var(--bar-4);
 --heat-0: var(--muted);
---heat-1: oklch(0.92 0.05 286);
---heat-2: oklch(0.81 0.11 286);
---heat-3: oklch(0.68 0.17 285);
---heat-4: oklch(0.54 0.21 285);
+--heat-1: oklch(0.88 0 0);
+--heat-2: oklch(0.70 0 0);
+--heat-3: oklch(0.48 0 0);
+--heat-4: oklch(0.20 0 0);
 --shadow-xs: 0 1px 2px 0 rgba(9, 9, 11, 0.05);
 --shadow-sm: 0 1px 3px 0 rgba(9, 9, 11, 0.07), 0 1px 2px -1px rgba(9, 9, 11, 0.05);
 --shadow-lg: 0 10px 28px -6px rgba(9, 9, 11, 0.14), 0 4px 10px -4px rgba(9, 9, 11, 0.08);
 --scrollbar-thumb: color-mix(in oklch, var(--muted-foreground) 28%, transparent);
 }
-}
-@font-face {
-font-family: "Google Sans Flex";
-src: local("Google Sans Flex"), local("Google Sans"), local("GoogleSans-Regular");
-font-display: swap;
-}
-@font-face {
-font-family: "Google Sans";
-src: local("Google Sans"), local("GoogleSans-Regular");
-font-display: swap;
-}
-@font-face {
-font-family: "Google Sans Code";
-src: local("Google Sans Code"), local("GoogleSansCode-Regular");
-font-display: swap;
 }
 @supports not (scrollbar-color: auto) {
 ::-webkit-scrollbar {
@@ -289,6 +356,7 @@ box-shadow: 0 0 0 3px color-mix(in oklch, var(--destructive) 25%, transparent);
 }
 .mono {
 font-family: var(--font-mono);
+font-feature-settings: "tnum" 1, "zero" 1;
 font-variant-numeric: tabular-nums lining-nums;
 }
 .sr-only {
@@ -393,7 +461,8 @@ width: 7px;
 height: 7px;
 border: 1.5px solid var(--sidebar);
 }
-.shell.sidebar-collapsed .rail-badge.running:not([hidden]) { background: var(--status-running); border-color: var(--sidebar); }
+.shell.sidebar-collapsed .rail-badge.running:not([hidden]) { background: var(--task-running); border-color: var(--sidebar); }
+.shell.sidebar-collapsed .rail-badge.done:not([hidden]) { background: var(--task-done); border-color: var(--sidebar); }
 .shell.sidebar-collapsed .rail-badge.ok:not([hidden]) { background: var(--status-ok); border-color: var(--sidebar); }
 .shell.sidebar-collapsed .rail-badge.warn:not([hidden]) { background: var(--status-warn); border-color: var(--sidebar); }
 .shell.sidebar-collapsed .rail-account-card {
@@ -448,7 +517,8 @@ width: 7px;
 height: 7px;
 border: 1.5px solid var(--sidebar);
 }
-.rail-badge.running:not([hidden]) { background: var(--status-running); border-color: var(--sidebar); }
+.rail-badge.running:not([hidden]) { background: var(--task-running); border-color: var(--sidebar); }
+.rail-badge.done:not([hidden]) { background: var(--task-done); border-color: var(--sidebar); }
 .rail-badge.ok:not([hidden]) { background: var(--status-ok); border-color: var(--sidebar); }
 .rail-badge.warn:not([hidden]) { background: var(--status-warn); border-color: var(--sidebar); }
 .rail-account-card {
@@ -604,9 +674,14 @@ border-color: color-mix(in oklch, var(--status-ok) 35%, var(--border));
 background: color-mix(in oklch, var(--status-ok) 10%, transparent);
 }
 .rail-badge.running {
-color: var(--status-running);
-border-color: color-mix(in oklch, var(--status-running) 35%, var(--border));
-background: var(--status-running-soft);
+color: var(--task-running);
+border-color: color-mix(in oklch, var(--task-running) 35%, var(--border));
+background: var(--task-running-soft);
+}
+.rail-badge.done {
+color: var(--task-done);
+border-color: color-mix(in oklch, var(--task-done) 35%, var(--border));
+background: var(--task-done-soft);
 }
 .rail-badge.warn {
 color: var(--status-warn);
@@ -682,9 +757,13 @@ border-radius: var(--radius-full);
 border: 1.5px solid var(--sidebar);
 background: var(--muted-foreground);
 }
-.avatar-badge.ok { background: var(--status-ok); }
-.avatar-badge.warn { background: var(--status-warn); }
-.avatar-badge.crit { background: var(--status-crit); }
+.avatar-badge.ok,
+.avatar-badge.high { background: var(--meter-high); }
+.avatar-badge.warn,
+.avatar-badge.mid { background: var(--meter-mid); }
+.avatar-badge.crit,
+.avatar-badge.low { background: var(--meter-low); }
+.avatar-badge.empty { background: var(--meter-empty); }
 .rail-footer-text {
 min-width: 0;
 flex: 1;
@@ -715,9 +794,10 @@ display: inline-block;
 .dot.warn { background: var(--status-warn); }
 .dot.crit { background: var(--status-crit); }
 .dot.info { background: var(--status-info); }
-.dot.running { background: var(--status-running); }
+.dot.done { background: var(--task-done); }
+.dot.running { background: var(--task-running); }
 .dot.pulse {
-background: var(--status-running);
+background: var(--task-running);
 animation: livePulse 1.8s ease-in-out infinite;
 }
 @keyframes livePulse {
@@ -1213,8 +1293,27 @@ display: grid;
 grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
 gap: 16px;
 }
+.ov-bottom-grid {
+display: grid;
+grid-template-columns: repeat(3, minmax(0, 1fr));
+gap: 16px;
+align-items: stretch;
+}
+@media (max-width: 1120px) {
+.ov-bottom-grid {
+grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ov-bottom-grid > .ov-live-card {
+grid-column: 1 / -1;
+}
+}
 @media (max-width: 1020px) {
 .grid-2, .grid-65-35 {
+grid-template-columns: minmax(0, 1fr);
+}
+}
+@media (max-width: 780px) {
+.ov-bottom-grid {
 grid-template-columns: minmax(0, 1fr);
 }
 }
@@ -1248,6 +1347,7 @@ border-color: var(--border);
 .badge-crit::before,
 .badge-info::before,
 .badge-running::before,
+.badge-done::before,
 .badge-brand::before {
 content: "";
 width: 6px;
@@ -1267,7 +1367,13 @@ color: var(--foreground);
 background: transparent;
 border-color: var(--border);
 }
-.badge-running::before { background: var(--status-running); }
+.badge-running::before { background: var(--task-running); }
+.badge-done {
+color: var(--foreground);
+background: transparent;
+border-color: var(--border);
+}
+.badge-done::before { background: var(--task-done); }
 .badge-warn {
 color: var(--foreground);
 background: transparent;
@@ -1363,6 +1469,46 @@ display: grid;
 grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 gap: 10px;
 }
+.ov-live-counts-badge {
+width: fit-content;
+margin-top: 2px;
+}
+.ov-live-list {
+display: flex;
+flex-direction: column;
+gap: 8px;
+}
+.task-head-badges {
+display: inline-flex;
+align-items: center;
+gap: 6px;
+flex-shrink: 0;
+}
+.task-cost-badge {
+font-weight: 600;
+color: var(--foreground);
+}
+.unlock-safety-notice {
+display: flex;
+align-items: flex-start;
+gap: 8px;
+padding: 10px 12px;
+border-radius: var(--radius-md);
+border: 1px solid var(--border);
+background: var(--muted);
+color: var(--muted-foreground);
+font-size: 11.5px;
+line-height: 1.55;
+}
+.unlock-safety-notice .icon {
+margin-top: 1px;
+color: var(--foreground);
+opacity: 0.75;
+}
+.unlock-safety-notice strong {
+color: var(--foreground);
+font-weight: 600;
+}
 .live-mini-card {
 background: var(--muted);
 border: 1px solid var(--border);
@@ -1398,11 +1544,15 @@ display: grid;
 grid-auto-flow: column;
 grid-auto-columns: 13px;
 gap: 3px;
-padding-left: 26px;
+padding-left: 32px;
 margin-bottom: 5px;
 font-size: 10px;
 color: var(--muted-foreground);
 font-family: var(--font-mono);
+}
+.heatmap-months > span {
+white-space: nowrap;
+overflow: visible;
 }
 .heatmap-body {
 display: flex;
@@ -1416,7 +1566,8 @@ font-size: 10px;
 color: var(--muted-foreground);
 font-family: var(--font-mono);
 align-items: center;
-width: 20px;
+width: 26px;
+white-space: nowrap;
 }
 .heatmap-grid {
 display: grid;
@@ -1627,12 +1778,16 @@ overflow: hidden;
 .progress-fill {
 height: 100%;
 border-radius: var(--radius-full);
-background: var(--primary);
+background: var(--meter-high);
 transition: width 260ms ease;
 }
-.progress-fill[data-status="ok"] { background: var(--primary); }
-.progress-fill[data-status="warn"] { background: var(--status-warn); }
-.progress-fill[data-status="crit"] { background: var(--status-crit); }
+.progress-fill[data-status="high"],
+.progress-fill[data-status="ok"] { background: var(--meter-high); }
+.progress-fill[data-status="mid"],
+.progress-fill[data-status="warn"] { background: var(--meter-mid); }
+.progress-fill[data-status="low"],
+.progress-fill[data-status="crit"] { background: var(--meter-low); }
+.progress-fill[data-status="empty"] { background: var(--meter-empty); }
 .progress-fill[data-status="muted"] { background: var(--muted-foreground); }
 .steps-list {
 list-style: none;
@@ -2251,8 +2406,35 @@ transition: width 260ms ease;
 .seg-3 { background: var(--bar-3); }
 .seg-4 { background: var(--bar-4); }
 .session-tokens-row {
-align-items: baseline;
+align-items: center;
 margin-bottom: 10px;
+}
+.session-cost-pill {
+display: inline-flex;
+align-items: center;
+gap: 6px;
+padding: 4px 10px;
+border-radius: var(--radius-md);
+border: 1px solid var(--border);
+background: var(--card-subtle);
+color: var(--foreground);
+font-size: 12px;
+line-height: 1.2;
+cursor: default;
+flex-shrink: 0;
+}
+.session-cost-label {
+font-family: var(--font-sans);
+font-size: 11px;
+color: var(--muted-foreground);
+}
+.session-cost-val {
+font-weight: 700;
+color: var(--foreground);
+}
+.session-list-cost {
+color: var(--foreground);
+opacity: 0.78;
 }
 .stacked-bar-gap {
 margin-bottom: 14px;
@@ -2977,20 +3159,6 @@ border-top: 1px solid var(--border-subtle);
 <main class="content-scroll">
 <div class="page-container">
 <section id="view-overview" class="view-panel">
-<div class="live-banner" id="ov-live-strip" data-slot="card">
-<div class="live-banner-head">
-<div class="row gap-2 min-w-0">
-<span id="ov-live-dot" class="dot"></span>
-<span class="font-semibold text-sm">实时任务动态</span>
-<span id="ov-live-counts" class="badge" data-slot="badge">检测中...</span>
-</div>
-<button type="button" class="btn btn-ghost btn-sm" data-slot="button" data-variant="ghost" data-size="sm" data-jump="tasks">
-<span>进入多任务监控</span>
-<svg class="icon" data-icon="inline-end" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-</button>
-</div>
-<div id="ov-live-cards" class="live-mini-grid" hidden></div>
-</div>
 <div id="ov-kpi-grid" class="kpi-grid-4">
 <div class="card kpi-card" data-slot="card">
 <div class="card-header kpi-header" data-slot="card-header">
@@ -3068,7 +3236,7 @@ border-top: 1px solid var(--border-subtle);
 <div id="heatmap-months" class="heatmap-months"></div>
 <div class="heatmap-body">
 <div class="heatmap-weekdays">
-<span></span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span>
+<span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span>
 </div>
 <div id="heatmap-grid" class="heatmap-grid" role="grid" aria-label="年度活跃热力图"><span data-slot="skeleton" class="skeleton skel-heatmap"></span></div>
 </div>
@@ -3076,7 +3244,25 @@ border-top: 1px solid var(--border-subtle);
 </div>
 </div>
 </div>
-<div class="grid-65-35">
+<div class="ov-bottom-grid">
+<div class="card ov-live-card" id="ov-live-strip" data-slot="card">
+<div class="card-header" data-slot="card-header">
+<div class="card-title-block">
+<h2 class="card-title" data-slot="card-title">
+<span id="ov-live-dot" class="dot"></span>
+<span>实时任务动态</span>
+</h2>
+<span id="ov-live-counts" class="badge ov-live-counts-badge" data-slot="badge">检测中...</span>
+</div>
+<button type="button" class="btn btn-ghost btn-sm card-action" data-slot="button" data-variant="ghost" data-size="sm" data-jump="tasks">
+<span>多任务</span>
+<svg class="icon" data-icon="inline-end" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+</button>
+</div>
+<div class="card-content" data-slot="card-content">
+<div id="ov-live-cards" class="ov-live-list"></div>
+</div>
+</div>
 <div class="card" data-slot="card">
 <div class="card-header" data-slot="card-header">
 <div class="card-title-block">
@@ -3112,7 +3298,7 @@ border-top: 1px solid var(--border-subtle);
 <div class="card" data-slot="card">
 <div class="card-header" data-slot="card-header">
 <div class="card-title-block">
-<h2 class="card-title" data-slot="card-title">年度模型分布 Top 6</h2>
+<h2 class="card-title" data-slot="card-title">年度模型分布 Top 5</h2>
 <span id="ov-db-meta" class="card-subtitle mono" data-slot="card-description">-- 会话库</span>
 </div>
 </div>
@@ -3130,7 +3316,7 @@ border-top: 1px solid var(--border-subtle);
 <div class="toolbar">
 <div class="row-wrap gap-2">
 <span class="badge badge-running" data-slot="badge" id="tm-count-running">运行中 0</span>
-<span class="badge badge-ok" data-slot="badge" id="tm-count-unread">已完成未读 0</span>
+<span class="badge badge-done" data-slot="badge" id="tm-count-unread">已完成未读 0</span>
 <button type="button" class="info-tip-btn" data-tip="仅追踪运行中与已完成未读会话，开启自动刷新后每 5 秒同步" aria-label="同步说明">
 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
 </button>
@@ -3160,7 +3346,7 @@ border-top: 1px solid var(--border-subtle);
 <div class="kanban-col">
 <div class="kanban-col-head">
 <div class="kanban-col-title">
-<span class="dot ok"></span>
+<span class="dot done"></span>
 <span>已完成 · 待查收</span>
 </div>
 <span id="tm-col-unread-num" class="badge badge-secondary" data-slot="badge">0</span>
@@ -3404,10 +3590,16 @@ border-top: 1px solid var(--border-subtle);
 </div>
 </div>
 <div class="card-content" data-slot="card-content">
-<div class="row gap-2 session-tokens-row">
+<div class="row-between gap-2 session-tokens-row">
+<div class="row gap-2">
 <span id="se-cur-tokens" class="kpi-value mono">--</span>
 <span class="mono text-muted">/ <span id="se-max-tokens">--</span></span>
-<span id="se-data-src" class="badge badge-secondary ml-auto" data-slot="badge">--</span>
+</div>
+<div id="se-cost-pill" class="session-cost-pill mono" tabindex="0">
+<span class="session-cost-label">预估</span>
+<span id="se-cost-val" class="session-cost-val">$--</span>
+<svg class="icon icon-xs text-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+</div>
 </div>
 <div class="stacked-bar" id="se-stacked-bar">
 <div id="se-seg-sys" class="stacked-seg seg-1"></div>
@@ -3533,6 +3725,10 @@ border-top: 1px solid var(--border-subtle);
 <button type="button" id="sy-copy-log" class="btn btn-ghost btn-xs" data-slot="button" data-variant="ghost" data-size="xs">复制</button>
 </div>
 <div id="sy-log-box" class="console-box"></div>
+</div>
+<div class="unlock-safety-notice" role="note">
+<svg class="icon icon-sm shrink-0" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+<span><strong>安全提示：</strong>官方现已全面支持 512K 上下文。本着维护客户端二进制完整性与保护账号安全的原则，在 512K 满足日常需求的情况下，不建议再执行 900K 解锁。</span>
 </div>
 </div>
 <div class="card-footer" data-slot="card-footer">
@@ -4061,10 +4257,11 @@ function fmtResetShort(iso) {
 }
 
 function quotaStatus(pct) {
-  if (typeof pct !== 'number') return 'muted';
-  if (pct <= 15) return 'crit';
-  if (pct <= 40) return 'warn';
-  return 'ok';
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return 'muted';
+  if (pct >= 60) return 'high';
+  if (pct >= 30) return 'mid';
+  if (pct > 0) return 'low';
+  return 'empty';
 }
 
 const SPINNER_SVG = '<svg class="icon spinner" data-slot="spinner" data-icon="inline-start" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
@@ -4378,18 +4575,27 @@ function renderHeatmapView(data) {
   $('heatmap-range-sub').textContent = `${data.startDate} ~ ${data.endDate}`;
 
   // Render Heatmap Grid & Month labels
+  const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const grid = $('heatmap-grid');
   const monthsBar = $('heatmap-months');
   const cells = data.cells || [];
   const totalWeeks = Math.ceil(cells.length / 7);
   const monthLabels = new Array(totalWeeks).fill('');
   let lastMonth = '';
+  let lastLabeledWeek = -1;
   for (let w = 0; w < totalWeeks; w++) {
     const firstCell = cells[w * 7];
     if (firstCell?.date) {
       const m = firstCell.date.slice(0, 7);
       if (m !== lastMonth) {
-        monthLabels[w] = `${Number(firstCell.date.slice(5, 7))}月`;
+        const isTooCloseToNext = w === 0 && (
+          (cells[7]?.date && cells[7].date.slice(0, 7) !== m) ||
+          (cells[14]?.date && cells[14].date.slice(0, 7) !== m)
+        );
+        if (!isTooCloseToNext && (lastLabeledWeek < 0 || w - lastLabeledWeek >= 3)) {
+          monthLabels[w] = MONTH_SHORT[Number(firstCell.date.slice(5, 7)) - 1] || '';
+          lastLabeledWeek = w;
+        }
         lastMonth = m;
       }
     }
@@ -4434,7 +4640,7 @@ function renderHeatmapView(data) {
 
   // Render Top Models
   const topEl = $('ov-top-models-list');
-  const topModels = data.topModels || [];
+  const topModels = (data.topModels || []).slice(0, 5);
   if (topModels.length === 0) {
     topEl.innerHTML = renderEmptyState('暂无模型记录', '过去 365 天未检测到模型调用');
   } else {
@@ -4488,6 +4694,30 @@ function renderStepRow(s) {
   return `<li class="step-row ${esc(s.status)}"><span class="step-mark" aria-hidden="true">${icon}</span><span class="truncate">${esc(s.title)}</span></li>`;
 }
 
+function buildTaskCostBadgeHtml(task) {
+  if (!task?.estimatedCostFormatted) return '';
+  const detail = task.costDetail;
+  let tipAttr = `data-tip="当前会话预估 API 费用"`;
+  if (detail && typeof detail.total === 'number') {
+    const rows = [
+      { label: '预估总计', value: `${fmtUsdDetail(detail.total)}${detail.requestCount ? ` (${detail.requestCount}次)` : ''}` },
+      { label: '输入费用', value: fmtUsdDetail(detail.inputCost) },
+      { label: '缓存读取', value: fmtUsdDetail(detail.cachedCost) },
+      { label: '输出费用', value: fmtUsdDetail(detail.outputCost) }
+    ];
+    if (detail.cacheSaved > 0) {
+      rows.push({ label: '缓存节省', value: fmtUsdDetail(detail.cacheSaved) });
+    }
+    if (Array.isArray(detail.byModel) && detail.byModel.length > 0) {
+      for (const m of detail.byModel.slice(0, 3)) {
+        rows.push({ label: m.model, value: fmtUsdDetail(m.cost) });
+      }
+    }
+    tipAttr = `data-tip-json="${esc(JSON.stringify({ title: '会话预估 API 费用', rows }))}"`;
+  }
+  return `<span class="badge badge-secondary mono task-cost-badge shrink-0" data-slot="badge" ${tipAttr}>${esc(task.estimatedCostFormatted)}</span>`;
+}
+
 function renderTaskCard(task, isRunning) {
   const p = task.progress || {};
   const hasSteps = Array.isArray(p.steps) && p.steps.length > 0;
@@ -4519,14 +4749,18 @@ function renderTaskCard(task, isRunning) {
       : (task.summary ? `<div class="text-xs text-muted">${esc(task.summary)}</div>` : ''));
 
   const focusHtml = p.focus
-    ? `<div class="task-focus-pill"><span class="dot ${isRunning ? 'pulse' : 'ok'}"></span><span class="truncate">${esc(p.focus)}</span></div>`
+    ? `<div class="task-focus-pill"><span class="dot ${isRunning ? 'pulse' : 'done'}"></span><span class="truncate">${esc(p.focus)}</span></div>`
     : '';
+  const costBadgeHtml = buildTaskCostBadgeHtml(task);
 
   return `
     <article class="task-card" data-conv-id="${esc(task.id)}">
       <div class="task-card-head">
         <h3 class="task-title" data-open-session="${esc(task.id)}" title="点击查看完整上下文诊断">${esc(task.title)}</h3>
-        <span class="badge shrink-0 ${isRunning ? 'badge-running' : 'badge-ok'}">${isRunning ? '运行中' : '未读'}</span>
+        <div class="task-head-badges">
+          ${costBadgeHtml}
+          <span class="badge shrink-0 ${isRunning ? 'badge-running' : 'badge-done'}">${isRunning ? '运行中' : '未读'}</span>
+        </div>
       </div>
 
       <div class="task-meta-line mono">
@@ -4551,7 +4785,7 @@ function renderTaskCard(task, isRunning) {
 function buildTasksRenderSignature(running, unread) {
   const summarize = (arr) => arr.map(t => {
     const p = t.progress || {};
-    return `${t.id}:${t.updateTimeMs || 0}:${t.stepCount || 0}:${t.subagentRunning || 0}/${t.subagentTotal || 0}:${p.focus || ''}:${p.stepsDone || 0}/${p.stepsTotal || 0}:${p.latestActivity || ''}`;
+    return `${t.id}:${t.updateTimeMs || 0}:${t.stepCount || 0}:${t.estimatedCostFormatted || ''}:${t.subagentRunning || 0}/${t.subagentTotal || 0}:${p.focus || ''}:${p.stepsDone || 0}/${p.stepsTotal || 0}:${p.latestActivity || ''}`;
   }).join('|');
   return `${running.length}#${unread.length}#${summarize(running)}##${summarize(unread)}`;
 }
@@ -4575,36 +4809,44 @@ function renderTasksViews(data) {
   if (totalMonitored > 0) {
     badge.hidden = false;
     badge.textContent = String(totalMonitored);
-    badge.className = running.length > 0 ? 'rail-badge running' : 'rail-badge ok';
+    badge.className = running.length > 0 ? 'rail-badge running' : 'rail-badge done';
   } else {
     badge.hidden = true;
   }
 
   // Update Overview Collapsible Live Banner
   const ovDot = $('ov-live-dot');
-  ovDot.className = running.length > 0 ? 'dot pulse' : (unread.length > 0 ? 'dot ok' : 'dot');
+  ovDot.className = running.length > 0 ? 'dot pulse' : (unread.length > 0 ? 'dot done' : 'dot');
   const ovCounts = $('ov-live-counts');
   ovCounts.textContent = totalMonitored > 0
     ? `运行中 ${running.length} · 待查收 ${unread.length}`
     : '暂无活跃后台任务';
-  ovCounts.className = running.length > 0 ? 'badge badge-running' : (unread.length > 0 ? 'badge badge-ok' : 'badge');
+  ovCounts.className = running.length > 0 ? 'badge badge-running' : (unread.length > 0 ? 'badge badge-done' : 'badge');
 
   const ovCards = $('ov-live-cards');
-  const combined = [...running, ...unread].slice(0, 4);
+  const combined = [...running, ...unread].slice(0, 3);
+  ovCards.hidden = false;
   if (combined.length === 0) {
-    ovCards.hidden = true;
-    ovCards.innerHTML = '';
+    ovCards.innerHTML = renderEmptyState(
+      '暂无活跃任务',
+      '当前没有运行中或待查收的会话',
+      '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+      { compact: true }
+    );
   } else {
-    ovCards.hidden = false;
     ovCards.innerHTML = combined.map(t => {
       const p = t.progress || {};
       const isRun = t.category === 'running';
       const pct = p.stepsTotal > 0 ? `${p.stepsDone}/${p.stepsTotal}` : `${t.stepCount || 0} steps`;
+      const costBadge = buildTaskCostBadgeHtml(t);
       return `
         <button type="button" class="live-mini-card" data-open-session="${esc(t.id)}">
           <div class="row-between gap-2">
             <span class="font-semibold text-sm truncate">${esc(t.title)}</span>
-            <span class="badge shrink-0 ${isRun ? 'badge-running' : 'badge-ok'}">${isRun ? '运行中' : '未读'}</span>
+            <span class="task-head-badges">
+              ${costBadge}
+              <span class="badge shrink-0 ${isRun ? 'badge-running' : 'badge-done'}">${isRun ? '运行中' : '未读'}</span>
+            </span>
           </div>
           <div class="text-xs text-muted truncate">${esc(p.focus || p.latestActivity || t.summary || '--')}</div>
           <div class="row-between mono text-xs text-muted">
@@ -4969,7 +5211,8 @@ function renderAccounts(data) {
     const email = q.account.email || q.account.name || '--';
     const shortName = email.split('@')[0];
     avatarChar.textContent = shortName.slice(0, 1).toUpperCase();
-    chipDot.className = `avatar-badge ${typeof minPct === 'number' ? (minPct <= 15 ? 'crit' : minPct <= 40 ? 'warn' : 'ok') : ''}`;
+    const minStatus = quotaStatus(minPct);
+    chipDot.className = `avatar-badge ${minStatus !== 'muted' ? minStatus : ''}`;
     chipName.textContent = shortName;
     chipTxt.textContent = `最低余量 ${typeof minPct === 'number' ? `${minPct}%` : '--'}`;
   } else {
@@ -5008,14 +5251,11 @@ function renderAccounts(data) {
     const plan = q.account.planName || q.account.planTier;
     $('ac-plan').hidden = !plan;
     if (plan) $('ac-plan').textContent = plan;
-    const cr = q.credits;
     const syncTime = q.fetchedAt ? new Date(q.fetchedAt).toTimeString().slice(0, 8) : '--';
     if (q.fromDiskCache) {
       $('ac-credits').textContent = `缓存快照 · 同步于 ${syncTime}（等待实时桥接恢复）`;
     } else {
-      $('ac-credits').textContent = cr && typeof cr.available === 'number'
-        ? `AI Credits 可用: ${cr.available}`
-        : `最近同步: ${syncTime}`;
+      $('ac-credits').textContent = `最近同步: ${syncTime}`;
     }
 
     const groups = q.quotaGroups || [];
@@ -5122,7 +5362,7 @@ function renderSessionsList() {
   const filtered = q
     ? all.filter(s => (s.title || '').toLowerCase().includes(q) || (s.workspaceName || '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q))
     : all;
-  const sig = `${q}|${state.selectedSessionId}|${filtered.map(s => `${s.id}:${s.updateTimeMs || 0}:${s.isRunning ? 1 : 0}:${s.isUnread ? 1 : 0}:${s.stepCount || 0}`).join(',')}`;
+  const sig = `${q}|${state.selectedSessionId}|${filtered.map(s => `${s.id}:${s.updateTimeMs || 0}:${s.isRunning ? 1 : 0}:${s.isUnread ? 1 : 0}:${s.stepCount || 0}:${s.estimatedCostFormatted || ''}`).join(',')}`;
   const now = Date.now();
   if (sig === lastSessionsRenderSig && (now - lastSessionsRenderAt < 60000)) {
     return;
@@ -5138,15 +5378,22 @@ function renderSessionsList() {
   listEl.innerHTML = filtered.map(s => `
     <button type="button" class="session-item ${s.id === state.selectedSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}">
       <div class="row-between gap-2">
-        <span class="font-medium text-sm truncate">${s.pinned ? '★ ' : ''}${esc(s.title)}</span>
-        ${s.isRunning ? '<span class="dot pulse"></span>' : (s.isUnread ? '<span class="dot ok"></span>' : '')}
+        <span class="font-medium text-sm truncate">${esc(s.title)}</span>
+        ${s.isRunning ? '<span class="dot pulse"></span>' : (s.isUnread ? '<span class="dot done"></span>' : '')}
       </div>
       <div class="row-between mono text-xs text-muted">
         <span class="truncate">${esc(s.workspaceName || '全局')} · ${s.stepCount || 0} steps</span>
-        <span class="shrink-0">${esc(fmtRelative(s.updateTimeMs))}</span>
+        <span class="shrink-0">${s.estimatedCostFormatted ? `<span class="session-list-cost">${esc(s.estimatedCostFormatted)}</span> · ` : ''}${esc(fmtRelative(s.updateTimeMs))}</span>
       </div>
     </button>
   `).join('');
+}
+
+function fmtUsdDetail(val) {
+  const n = Number(val) || 0;
+  if (n <= 0) return '$0.00';
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(2)}`;
 }
 
 async function selectSession(convId) {
@@ -5159,6 +5406,9 @@ async function selectSession(convId) {
 
   $('se-cur-tokens').innerHTML = '<span data-slot="skeleton" class="skeleton skel-kpi"></span>';
   $('se-max-tokens').textContent = '--';
+  $('se-cost-val').textContent = metaItem?.estimatedCostFormatted || '$--';
+  delete $('se-cost-pill').dataset.tipJson;
+  $('se-cost-pill').dataset.tip = '正在计算会话费用...';
   $('se-usage-badge').textContent = '--%';
   $('se-usage-badge').className = 'badge';
   $('se-timeline-svg').hidden = true;
@@ -5175,6 +5425,9 @@ async function selectSession(convId) {
     if (seq !== sessionReqSeq || state.selectedSessionId !== convId) return;
     $('se-cur-tokens').textContent = '--';
     $('se-max-tokens').textContent = '--';
+    $('se-cost-val').textContent = '$--';
+    delete $('se-cost-pill').dataset.tipJson;
+    $('se-cost-pill').dataset.tip = '暂无会话费用数据';
     $('se-timeline-svg').hidden = true;
     $('se-timeline-empty').hidden = false;
     $('se-timeline-empty').innerHTML = renderEmptyState(
@@ -5197,7 +5450,47 @@ function renderSessionDetail(d) {
 
   $('se-cur-tokens').textContent = fmtCompact(cur);
   $('se-max-tokens').textContent = fmtCompact(limit);
-  $('se-data-src').textContent = d.meta?.isOfficialTelemetry ? '官方遥测' : 'Transcript 估算';
+
+  const cost = d.cost || null;
+  const costPill = $('se-cost-pill');
+  const costValEl = $('se-cost-val');
+  const totalCost = typeof cost?.total === 'number'
+    ? cost.total
+    : (typeof ov.estimatedCost === 'number' ? ov.estimatedCost : null);
+  if (totalCost !== null) {
+    const formatted = cost?.formatted || ov.estimatedCostFormatted || (totalCost > 0 && totalCost < 0.01 ? '<$0.01' : `$${totalCost.toFixed(2)}`);
+    costValEl.textContent = formatted;
+    const rows = [
+      { label: '预估总计', value: `${fmtUsdDetail(totalCost)}${cost?.requestCount ? ` (${cost.requestCount}次)` : ''}` }
+    ];
+    if (cost) {
+      rows.push({ label: '输入费用', value: fmtUsdDetail(cost.inputCost) });
+      rows.push({ label: '缓存读取', value: fmtUsdDetail(cost.cachedCost) });
+      rows.push({ label: '输出费用', value: fmtUsdDetail(cost.outputCost) });
+      if (cost.cacheSaved > 0) {
+        rows.push({ label: '缓存节省', value: fmtUsdDetail(cost.cacheSaved) });
+      }
+      if (Array.isArray(cost.byModel) && cost.byModel.length > 0) {
+        for (const m of cost.byModel.slice(0, 3)) {
+          rows.push({ label: m.model, value: fmtUsdDetail(m.cost) });
+        }
+      }
+    }
+    delete costPill.dataset.tip;
+    costPill.dataset.tipJson = JSON.stringify({ title: '当前会话 API 费用估算', rows });
+
+    const convId = d.meta?.conversationId || state.selectedSessionId;
+    const listItem = (state.tasks?.sessions || []).find(s => s.id === convId);
+    if (listItem && totalCost > 0 && listItem.estimatedCostFormatted !== formatted) {
+      listItem.estimatedCost = totalCost;
+      listItem.estimatedCostFormatted = formatted;
+      renderSessionsList();
+    }
+  } else {
+    costValEl.textContent = '$--';
+    delete costPill.dataset.tipJson;
+    costPill.dataset.tip = '暂无会话费用估算';
+  }
 
   const badge = $('se-usage-badge');
   badge.textContent = `${pct}%`;

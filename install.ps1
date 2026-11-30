@@ -64,6 +64,8 @@ if ($nodeCmd -and (Test-Path $buildScript) -and (Test-Path $srcDir)) {
     if (-not $needsBuild) {
         $outTime = (Get-Item $dashOut).LastWriteTimeUtc
         $srcFiles = @(Get-ChildItem -Path $srcDir -File -ErrorAction SilentlyContinue)
+        $themeCss = Join-Path $scriptDir "assets\theme.css"
+        if (Test-Path $themeCss) { $srcFiles += (Get-Item $themeCss) }
         $liteSdk = Join-Path $scriptDir "mcp-app\vendor\ext-apps-lite.mjs"
         if (Test-Path $liteSdk) { $srcFiles += (Get-Item $liteSdk) }
         foreach ($sf in $srcFiles) {
@@ -94,10 +96,14 @@ if (-not $samePluginDir) {
         }
     }
 
-    # Copy runtime logo only
+    # Copy runtime logo & shared theme CSS
     $logoSvg = Join-Path $scriptDir "assets\logo.svg"
     if (Test-Path $logoSvg) {
         Copy-Item -Path $logoSvg -Destination (Join-Path $targetPluginDir "assets\logo.svg") -Force
+    }
+    $themeCssSrc = Join-Path $scriptDir "assets\theme.css"
+    if (Test-Path $themeCssSrc) {
+        Copy-Item -Path $themeCssSrc -Destination (Join-Path $targetPluginDir "assets\theme.css") -Force
     }
 
     # Copy compiled single-file MCP App dashboard only (skip src/ and vendor/)
@@ -163,15 +169,24 @@ if (Test-Path $legacySidecarDir) {
 # 4. Live Hot-Reload Sidecar (DISABLE -> ENABLE) & MCP Dashboard Server (RefreshMcpServers)
 Write-Host "[4/4] Reloading Antigravity Sidecar & MCP Dashboard Server..." -ForegroundColor Yellow
 
+$appDataBase = if ($env:ANTIGRAVITY_APP_DATA_DIR) { $env:ANTIGRAVITY_APP_DATA_DIR } else { $antigravityDir }
+$pluginDataDir = Join-Path $appDataBase "plugin_data\agy-context"
+New-Item -ItemType Directory -Force -Path $pluginDataDir | Out-Null
+[System.IO.File]::WriteAllText(
+    (Join-Path $pluginDataDir "pending-mcp-refresh.flag"),
+    ([DateTimeOffset]::UtcNow.ToString("o") + "`n"),
+    [System.Text.UTF8Encoding]::new($false)
+)
+
 function Restart-AntigravityServices {
     param([string]$SidecarId = "agy-context/context-panel")
 
-    # Path A: Unified Node reload helper (env -> main.log -> Sidecar bridge)
+    # Path A: Unified Node reload helper (env -> main.log -> Sidecar bridge + delayed wait after uninstall/install)
     $updaterPath = Join-Path $targetPluginDir "scripts\updater.mjs"
     if ($nodeCmd -and (Test-Path $updaterPath)) {
         try {
             $fileUri = ([System.Uri]$updaterPath).AbsoluteUri
-            $out = & node -e "import(process.argv[1]).then(m=>m.reloadPluginServices({mode:'restart'})).then(r=>console.log(JSON.stringify(r||{ok:false}))).catch(e=>console.log(JSON.stringify({ok:false,reason:e&&e.message||'error'})))" $fileUri 2>$null
+            $out = & node --no-warnings -e "import(process.argv[1]).then(m=>m.reloadPluginServices({mode:'restart',waitForSidecarMs:12000})).then(r=>console.log(JSON.stringify(r||{ok:false}))).catch(e=>console.log(JSON.stringify({ok:false,reason:e&&e.message||'error'})))" $fileUri 2>$null
             if ($out) {
                 $parsed = $out | ConvertFrom-Json -ErrorAction SilentlyContinue
                 if ($parsed -and $parsed.ok) {
@@ -225,9 +240,15 @@ function Restart-AntigravityServices {
             $enBody = (@{ sidecarId = $SidecarId; action = "SIDECAR_ACTION_ENABLE" } | ConvertTo-Json)
             $null = Invoke-RestMethod -Uri "http://127.0.0.1:$lsPort/exa.language_server_pb.LanguageServerService/ManageSidecar" -Method Post -Headers $headers -Body $enBody -TimeoutSec 3 -ErrorAction Stop
             try {
-                $mcpBody = (@{ serverName = "agy-context_dashboard" } | ConvertTo-Json)
-                $null = Invoke-RestMethod -Uri "http://127.0.0.1:$lsPort/exa.language_server_pb.LanguageServerService/RefreshMcpServers" -Method Post -Headers $headers -Body $mcpBody -TimeoutSec 3 -ErrorAction SilentlyContinue
-            } catch {}
+                $null = Invoke-RestMethod -Uri "http://127.0.0.1:$lsPort/exa.language_server_pb.LanguageServerService/RefreshMcpServers" -Method Post -Headers $headers -Body "{}" -TimeoutSec 3 -ErrorAction Stop
+                Remove-Item -LiteralPath (Join-Path $pluginDataDir "pending-mcp-refresh.flag") -Force -ErrorAction SilentlyContinue
+            } catch {
+                try {
+                    $mcpBody = (@{ serverName = "agy-context_dashboard" } | ConvertTo-Json)
+                    $null = Invoke-RestMethod -Uri "http://127.0.0.1:$lsPort/exa.language_server_pb.LanguageServerService/RefreshMcpServers" -Method Post -Headers $headers -Body $mcpBody -TimeoutSec 3 -ErrorAction Stop
+                    Remove-Item -LiteralPath (Join-Path $pluginDataDir "pending-mcp-refresh.flag") -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
             return @{ Success = $true; Method = "win-ls-rpc" }
         } catch {
             return @{ Success = $false; Error = $_.Exception.Message }

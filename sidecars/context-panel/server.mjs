@@ -41,7 +41,9 @@ import {
 } from '../../scripts/task-monitor.mjs';
 import {
   writeSidecarRuntime,
-  removeSidecarRuntime
+  removeSidecarRuntime,
+  hasPendingMcpRefresh,
+  clearPendingMcpRefresh
 } from '../../scripts/sidecar-bridge.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -66,8 +68,11 @@ const sharedCache = {
   heatmap: null,
   heatmapAt: 0,
   heatmapPromise: null,
-  tasksByLimit: new Map(),
-  tasksPromiseByLimit: new Map(),
+  tasks: null,
+  tasksAt: 0,
+  tasksLimit: 0,
+  tasksPromise: null,
+  tasksPromiseLimit: 0,
   accounts: null,
   accountsAt: 0,
   accountsPromise: null,
@@ -82,38 +87,27 @@ const sharedCache = {
   p1WarmingPromise: null
 };
 
-const uiCommandClients = new Set();
+let lastUiCommandPollAt = 0;
 let pendingJumpCommand = null;
 
-function pushUiCommand(type, payload = {}) {
-  const frame = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
-  let delivered = 0;
-  for (const res of [...uiCommandClients]) {
-    try {
-      res.write(frame);
-      delivered++;
-    } catch {
-      uiCommandClients.delete(res);
-    }
+function consumePendingJumpCommand() {
+  if (!pendingJumpCommand) return null;
+  if (pendingJumpCommand.expiresAt <= Date.now()) {
+    pendingJumpCommand = null;
+    return null;
   }
-  return delivered;
-}
-
-const sseHeartbeat = setInterval(() => {
-  for (const res of [...uiCommandClients]) {
-    try {
-      res.write(': ping\n\n');
-    } catch {
-      uiCommandClients.delete(res);
-    }
+  const cmd = pendingJumpCommand;
+  pendingJumpCommand = null;
+  if (typeof cmd.onDelivered === 'function') {
+    try { cmd.onDelivered(); } catch {}
   }
-}, 25000);
-if (typeof sseHeartbeat.unref === 'function') {
-  sseHeartbeat.unref();
+  return { type: 'jump-conversation', conversationId: cmd.conversationId };
 }
 
 function invalidateSharedTasks() {
-  sharedCache.tasksByLimit.clear();
+  sharedCache.tasks = null;
+  sharedCache.tasksAt = 0;
+  sharedCache.tasksLimit = 0;
 }
 
 function invalidateSharedAccounts() {
@@ -152,27 +146,46 @@ async function getSharedHeatmap({ days = 365, force = false } = {}) {
   }
 }
 
+function sliceTasksPayload(data, limit) {
+  if (!data || !Array.isArray(data.sessions) || data.sessions.length <= limit) {
+    return data;
+  }
+  const sessions = data.sessions.slice(0, limit);
+  return {
+    ...data,
+    counts: data.counts ? { ...data.counts, totalSessions: sessions.length } : data.counts,
+    sessions
+  };
+}
+
 async function getSharedTasks({ sessionLimit = 30, force = false } = {}) {
   const limit = Math.max(1, Math.min(200, Number(sessionLimit) || 30));
   const now = Date.now();
-  const cached = sharedCache.tasksByLimit.get(limit);
-  if (!force && cached && now - cached.at < SHARED_CACHE_TTL.tasks) {
-    return cached.data;
+  if (!force && sharedCache.tasks && sharedCache.tasksLimit >= limit && now - sharedCache.tasksAt < SHARED_CACHE_TTL.tasks) {
+    return sliceTasksPayload(sharedCache.tasks, limit);
   }
-  const inFlight = !force ? sharedCache.tasksPromiseByLimit.get(limit) : null;
-  if (inFlight) return inFlight;
+  if (!force && sharedCache.tasksPromise && sharedCache.tasksPromiseLimit >= limit) {
+    const data = await sharedCache.tasksPromise;
+    return sliceTasksPayload(data, limit);
+  }
 
+  const fetchLimit = Math.max(limit, 60);
   const p = (async () => {
-    const data = await getTaskMonitorData({ sessionLimit: limit });
-    sharedCache.tasksByLimit.set(limit, { data, at: Date.now() });
+    const data = await getTaskMonitorData({ sessionLimit: fetchLimit });
+    sharedCache.tasks = data;
+    sharedCache.tasksAt = Date.now();
+    sharedCache.tasksLimit = fetchLimit;
     return data;
   })();
-  sharedCache.tasksPromiseByLimit.set(limit, p);
+  sharedCache.tasksPromise = p;
+  sharedCache.tasksPromiseLimit = fetchLimit;
   try {
-    return await p;
+    const data = await p;
+    return sliceTasksPayload(data, limit);
   } finally {
-    if (sharedCache.tasksPromiseByLimit.get(limit) === p) {
-      sharedCache.tasksPromiseByLimit.delete(limit);
+    if (sharedCache.tasksPromise === p) {
+      sharedCache.tasksPromise = null;
+      sharedCache.tasksPromiseLimit = 0;
     }
   }
 }
@@ -271,10 +284,7 @@ async function warmSharedSidecarP0() {
 async function warmSharedSidecarP1() {
   if (sharedCache.p1WarmingPromise) return sharedCache.p1WarmingPromise;
   const p = (async () => {
-    await Promise.allSettled([
-      getSharedAccountsBundle({ force: false }).catch(() => null),
-      getSharedUnlockStatus({ force: false }).catch(() => null)
-    ]);
+    await getSharedAccountsBundle({ force: false }).catch(() => null);
   })();
   sharedCache.p1WarmingPromise = p;
   try {
@@ -314,12 +324,6 @@ if (existsSync(sdkPreload)) {
   `;
 }
 
-// Ensure preload.js adopts official Google Sans Flex & Google Sans Code typography
-preloadJs = preloadJs.replace(
-  /document\.body\.style\.fontFamily\s*=\s*['"][^'"]+['"]/g,
-  `document.body.style.fontFamily = '"Google Sans Flex", "Google Sans", system-ui, sans-serif'`
-);
-
 function isAllowedOrigin(origin) {
   if (!origin) return true;
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)
@@ -337,8 +341,18 @@ function getCorsHeaders(req) {
   };
 }
 
+const PUBLIC_STATIC_GET_PATHS = new Set([
+  '/',
+  '/index.html',
+  '/preload.js',
+  '/logo.svg',
+  '/assets/logo.svg',
+  '/theme.css',
+  '/assets/theme.css'
+]);
+
 function validateToken(req, url) {
-  if (url.pathname === '/preload.js') return true;
+  if (req.method === 'GET' && PUBLIC_STATIC_GET_PATHS.has(url.pathname)) return true;
   if (!TOKEN) return true;
   const provided = req.headers['x-sidecar-token'] || url.searchParams.get('token');
   return provided === TOKEN;
@@ -446,6 +460,14 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/api/plugin/reload' && req.method === 'POST') {
     try {
       const payload = await readJsonBody(req);
+      if (payload.mode === 'refresh-mcp') {
+        const refreshed = await restartSidecarService({ allowSelfRespawn: false, mode: 'refresh-mcp' });
+        if (refreshed) {
+          clearPendingMcpRefresh();
+        }
+        sendJson(res, 200, { success: Boolean(refreshed), mode: 'refresh-mcp', mcpRefreshed: Boolean(refreshed) }, req, false);
+        return;
+      }
       const mode = payload.mode === 'stop' ? 'stop' : 'restart';
       const skipMcp = Boolean(payload.skipMcp);
       try { flushDiskTokenIndexSync(); } catch {}
@@ -505,22 +527,18 @@ const server = createServer(async (req, res) => {
       const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('sessionLimit')) || 60));
       if (wait) {
         await warmSharedSidecarP0();
-        if (!sharedCache.accounts || !sharedCache.unlock) {
+        if (!sharedCache.accounts) {
           warmSharedSidecarP1().catch(() => {});
         }
       } else {
         if (!sharedCache.warmedAt && !sharedCache.warmingPromise) {
           warmSharedSidecarP0().catch(() => {});
         }
-        if (sharedCache.warmedAt && (!sharedCache.accounts || !sharedCache.unlock) && !sharedCache.p1WarmingPromise) {
+        if (sharedCache.warmedAt && !sharedCache.accounts && !sharedCache.p1WarmingPromise) {
           warmSharedSidecarP1().catch(() => {});
         }
       }
-      const cachedTasks =
-        sharedCache.tasksByLimit.get(limit)?.data ||
-        sharedCache.tasksByLimit.get(60)?.data ||
-        sharedCache.tasksByLimit.get(30)?.data ||
-        null;
+      const cachedTasks = sliceTasksPayload(sharedCache.tasks, limit);
       const payload = {
         preset: getSavedPreset(),
         tasks: cachedTasks,
@@ -796,27 +814,11 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // API: Real-time UI Command SSE Stream (Sidecar Frontend <-> MCP App)
-  if (url.pathname === '/api/ui-commands/stream' && req.method === 'GET') {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no',
-      ...getCorsHeaders(req)
-    });
-    res.write(': connected\n\n');
-    uiCommandClients.add(res);
-
-    if (pendingJumpCommand && pendingJumpCommand.expiresAt > Date.now()) {
-      const cmd = pendingJumpCommand;
-      pendingJumpCommand = null;
-      pushUiCommand('jump-conversation', { conversationId: cmd.conversationId });
-    }
-
-    const cleanup = () => uiCommandClients.delete(res);
-    req.on('close', cleanup);
-    res.on('close', cleanup);
+  // API: Lightweight Short-Poll for UI Commands (Replaces SSE to avoid exhausting Chromium's 6-connection HTTP/1.1 pool)
+  if (url.pathname === '/api/ui-commands/poll' && req.method === 'GET') {
+    lastUiCommandPollAt = Date.now();
+    const command = consumePendingJumpCommand();
+    sendJson(res, 200, { command }, req, true);
     return;
   }
 
@@ -829,23 +831,65 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { success: false, error: '非法的会话 ID' }, req);
         return;
       }
-      const delivered = pushUiCommand('jump-conversation', { conversationId });
-      if (delivered > 0) {
-        pendingJumpCommand = null;
-        sendJson(res, 200, { success: true, jumped: true, delivered: true, activeClients: delivered }, req, false);
+
+      const isSidecarPollerActive = lastUiCommandPollAt > 0 && (Date.now() - lastUiCommandPollAt < 5000);
+      if (isSidecarPollerActive) {
+        const delivered = await new Promise((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            if (pendingJumpCommand && pendingJumpCommand.onDelivered === done) {
+              pendingJumpCommand.onDelivered = null;
+            }
+            resolve(false);
+          }, 1800);
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(true);
+          };
+          pendingJumpCommand = {
+            conversationId,
+            expiresAt: Date.now() + 15000,
+            onDelivered: done
+          };
+        });
+        if (delivered) {
+          sendJson(res, 200, { success: true, jumped: true, delivered: true, activeClients: 1 }, req, false);
+          return;
+        }
       } else {
-        pendingJumpCommand = { conversationId, expiresAt: Date.now() + 15000 };
-        sendJson(res, 200, {
-          success: true,
-          jumped: false,
-          delivered: false,
-          queued: true,
-          activeClients: 0,
-          reason: 'no_sidecar_client'
-        }, req, false);
+        pendingJumpCommand = { conversationId, expiresAt: Date.now() + 15000, onDelivered: null };
       }
+
+      sendJson(res, 200, {
+        success: true,
+        jumped: false,
+        delivered: false,
+        queued: true,
+        activeClients: 0,
+        reason: 'no_sidecar_client'
+      }, req, false);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { success: false, error: err.message }, req);
+    }
+    return;
+  }
+
+  // Serve Unified Shared Theme CSS (Single Source of Truth)
+  if (url.pathname === '/theme.css' || url.pathname === '/assets/theme.css') {
+    try {
+      const themePath = join(__dirname, '..', '..', 'assets', 'theme.css');
+      res.writeHead(200, {
+        'Content-Type': 'text/css; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      });
+      res.end(readStaticCached(themePath, 'utf8'));
+    } catch (e) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Theme CSS not found');
     }
     return;
   }
@@ -893,6 +937,9 @@ const server = createServer(async (req, res) => {
   res.end('Not Found');
 });
 
+server.keepAliveTimeout = 5000;
+server.headersTimeout = 10000;
+
 server.listen(PORT, HOST, () => {
   try {
     writeSidecarRuntime({ port: PORT, host: HOST, token: TOKEN });
@@ -912,10 +959,24 @@ server.listen(PORT, HOST, () => {
   if (typeof p1WarmupTimer.unref === 'function') {
     p1WarmupTimer.unref();
   }
+  if (hasPendingMcpRefresh()) {
+    const pendingMcpTimer = setTimeout(async () => {
+      try {
+        if (!hasPendingMcpRefresh()) return;
+        const refreshed = await restartSidecarService({ allowSelfRespawn: false, mode: 'refresh-mcp' });
+        if (refreshed) {
+          clearPendingMcpRefresh();
+        }
+      } catch {}
+    }, 600);
+    if (typeof pendingMcpTimer.unref === 'function') {
+      pendingMcpTimer.unref();
+    }
+  }
   // Periodic background refresh ONLY when a UI client is connected or recently active (zero idle wakeups)
   const warmRefreshInterval = setInterval(() => {
     const isRecentlyActive =
-      uiCommandClients.size > 0 ||
+      (lastUiCommandPollAt > 0 && Date.now() - lastUiCommandPollAt < 10000) ||
       (lastClientActivityAt > 0 && Date.now() - lastClientActivityAt < 3 * 60 * 1000);
     if (!isRecentlyActive) return;
     warmSharedSidecarP0()

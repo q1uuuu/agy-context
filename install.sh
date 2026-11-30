@@ -48,7 +48,7 @@ if [ -f "${SCRIPT_DIR}/scripts/build-mcp-app.mjs" ] && [ -d "${SCRIPT_DIR}/mcp-a
   if [ ! -f "${DASH_OUT}" ]; then
     NEEDS_BUILD=1
   else
-    for src_file in "${SCRIPT_DIR}/mcp-app/src/"* "${SCRIPT_DIR}/mcp-app/vendor/ext-apps-lite.mjs"; do
+    for src_file in "${SCRIPT_DIR}/mcp-app/src/"* "${SCRIPT_DIR}/assets/theme.css" "${SCRIPT_DIR}/mcp-app/vendor/ext-apps-lite.mjs"; do
       if [ -f "${src_file}" ] && [ "${src_file}" -nt "${DASH_OUT}" ]; then
         NEEDS_BUILD=1
         break
@@ -75,9 +75,12 @@ if [ "${SCRIPT_DIR}" != "${TARGET_PLUGIN_DIR}" ]; then
   done
   chmod +x "${TARGET_PLUGIN_DIR}/install.sh" "${TARGET_PLUGIN_DIR}/uninstall.sh" 2>/dev/null || true
 
-  # Copy runtime logo only (skip README preview images and unused PNGs)
+  # Copy runtime logo & shared theme CSS (skip README preview images and unused PNGs)
   if [ -f "${SCRIPT_DIR}/assets/logo.svg" ]; then
     cp -f "${SCRIPT_DIR}/assets/logo.svg" "${TARGET_PLUGIN_DIR}/assets/logo.svg"
+  fi
+  if [ -f "${SCRIPT_DIR}/assets/theme.css" ]; then
+    cp -f "${SCRIPT_DIR}/assets/theme.css" "${TARGET_PLUGIN_DIR}/assets/theme.css"
   fi
 
   # Copy compiled single-file MCP App dashboard only (skip src/ and vendor/)
@@ -134,11 +137,16 @@ fi
 
 # 4. Live Hot-Reload Sidecar (DISABLE -> ENABLE) & MCP Dashboard Server (RefreshMcpServers)
 echo "[4/4] Reloading Antigravity Sidecar & MCP Dashboard Server..."
+APP_DATA_BASE="${ANTIGRAVITY_APP_DATA_DIR:-${USER_DIR}/.gemini/antigravity}"
+PLUGIN_DATA_DIR="${APP_DATA_BASE}/plugin_data/agy-context"
+mkdir -p "${PLUGIN_DATA_DIR}"
+date -u +"%Y-%m-%dT%H:%M:%SZ" > "${PLUGIN_DATA_DIR}/pending-mcp-refresh.flag" 2>/dev/null || true
+
 RELOAD_DONE=0
 if command -v node >/dev/null 2>&1 && [ -f "${TARGET_PLUGIN_DIR}/scripts/updater.mjs" ]; then
   RELOAD_OUT=$(node -e '
     import(process.argv[1])
-      .then((m) => m.reloadPluginServices({ mode: "restart" }))
+      .then((m) => m.reloadPluginServices({ mode: "restart", waitForSidecarMs: 12000 }))
       .then((res) => console.log(JSON.stringify(res || { ok: false })))
       .catch((err) => console.log(JSON.stringify({ ok: false, reason: err?.message || "error" })));
   ' "file://${TARGET_PLUGIN_DIR}/scripts/updater.mjs" 2>/dev/null || echo '{"ok":false}')
@@ -163,11 +171,19 @@ elif [ -n "${ANTIGRAVITY_LS_ADDRESS}" ] && [ -n "${ANTIGRAVITY_CSRF_TOKEN}" ]; t
     -H "Connect-Protocol-Version: 1" \
     -H "x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" \
     -d '{"sidecarId":"agy-context/context-panel","action":"SIDECAR_ACTION_ENABLE"}' > /dev/null 2>&1 && SC_OK=1 || true
-  curl -sf -X POST "http://${ANTIGRAVITY_LS_ADDRESS}/exa.language_server_pb.LanguageServerService/RefreshMcpServers" \
+  if curl -sf -X POST "http://${ANTIGRAVITY_LS_ADDRESS}/exa.language_server_pb.LanguageServerService/RefreshMcpServers" \
     -H "Content-Type: application/json" \
     -H "Connect-Protocol-Version: 1" \
     -H "x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" \
-    -d '{"serverName":"agy-context_dashboard"}' > /dev/null 2>&1 && MCP_OK=1 || true
+    -d '{}' > /dev/null 2>&1 || \
+    curl -sf -X POST "http://${ANTIGRAVITY_LS_ADDRESS}/exa.language_server_pb.LanguageServerService/RefreshMcpServers" \
+    -H "Content-Type: application/json" \
+    -H "Connect-Protocol-Version: 1" \
+    -H "x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" \
+    -d '{"serverName":"agy-context_dashboard"}' > /dev/null 2>&1; then
+    MCP_OK=1
+    rm -f "${PLUGIN_DATA_DIR}/pending-mcp-refresh.flag" 2>/dev/null || true
+  fi
   if [ "${SC_OK}" -eq 1 ] || [ "${MCP_OK}" -eq 1 ]; then
     RELOAD_DONE=1
     echo "      [OK] Live reload requested via Connect RPC (Sidecar=${SC_OK}, MCP=${MCP_OK})."

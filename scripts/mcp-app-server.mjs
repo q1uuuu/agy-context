@@ -222,6 +222,16 @@ const TOOLS = [
   }
 ];
 
+const DASHBOARD_UI_META = {
+  prefersBorder: false,
+  csp: {
+    resourceDomains: [
+      'https://fonts.googleapis.com',
+      'https://fonts.gstatic.com'
+    ]
+  }
+};
+
 let cachedHtmlEntry = null;
 const warmCache = {
   heatmap: null,
@@ -376,8 +386,7 @@ async function refreshWarmSnapshot() {
       await fetchHeatmapPayload(365, false).catch(() => null);
       await Promise.all([
         fetchTasksPayload(60).catch(() => null),
-        fetchAccountsQuotaPayload(false).catch(() => null),
-        fetchUnlockStatusPayload(false).catch(() => null)
+        fetchAccountsQuotaPayload(false).catch(() => null)
       ]);
       warmCache.updatedAt = Date.now();
     } finally {
@@ -744,9 +753,7 @@ async function handleMessage(msg) {
             description: 'Antigravity Context Inspector full-screen dashboard UI',
             mimeType: DASHBOARD_MIME,
             _meta: {
-              ui: {
-                prefersBorder: false
-              }
+              ui: DASHBOARD_UI_META
             }
           }
         ]
@@ -769,9 +776,7 @@ async function handleMessage(msg) {
             mimeType: DASHBOARD_MIME,
             text: html,
             _meta: {
-              ui: {
-                prefersBorder: false
-              }
+              ui: DASHBOARD_UI_META
             }
           }
         ]

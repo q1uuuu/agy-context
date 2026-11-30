@@ -14,7 +14,9 @@ import {
   getLanguageServerAuth,
   runNativeStatsScanAsync,
   formatCompactNumber,
-  getModelPricing
+  getModelPricing,
+  getCachedSessionCostMap,
+  analyzeSessionPerformance
 } from './context-analyzer.mjs';
 
 const require = createRequire(import.meta.url);
@@ -376,7 +378,11 @@ export function extractTaskProgress(conversationId) {
   }
   const cacheKey = `${st.mtimeMs}:${st.size}`;
   const cached = transcriptProgressCache.get(conversationId);
-  if (cached && cached.key === cacheKey) return cached.data;
+  if (cached && cached.key === cacheKey) {
+    transcriptProgressCache.delete(conversationId);
+    transcriptProgressCache.set(conversationId, cached);
+    return cached.data;
+  }
 
   let text = '';
   try {
@@ -512,6 +518,7 @@ export function extractTaskProgress(conversationId) {
     lastStepAt
   };
 
+  transcriptProgressCache.delete(conversationId);
   transcriptProgressCache.set(conversationId, { key: cacheKey, data });
   if (transcriptProgressCache.size > 120) {
     const firstKey = transcriptProgressCache.keys().next().value;
@@ -617,14 +624,34 @@ export async function getTaskMonitorData({ sessionLimit = 60 } = {}) {
 
   const allItems = Array.from(mergedMap.values()).sort((a, b) => b.updateTimeMs - a.updateTimeMs);
 
+  const costMap = getCachedSessionCostMap();
+  const resolveTaskCost = (convId) => {
+    const perf = analyzeSessionPerformance(convId);
+    if (perf && perf.cost && perf.cost.total > 0) {
+      return {
+        estimatedCost: perf.cost.total,
+        estimatedCostFormatted: perf.cost.formatted,
+        costDetail: perf.cost
+      };
+    }
+    const cached = costMap.get(convId) || null;
+    return {
+      estimatedCost: cached ? cached.total : null,
+      estimatedCostFormatted: cached ? cached.formatted : '',
+      costDetail: null
+    };
+  };
+
   const running = [];
   const unread = [];
 
   for (const item of allItems) {
     if (item.isRunning) {
       const progress = extractTaskProgress(item.id);
+      const costFields = resolveTaskCost(item.id);
       running.push({
         ...item,
+        ...costFields,
         category: 'running',
         isUnread: false,
         progress
@@ -641,8 +668,10 @@ export async function getTaskMonitorData({ sessionLimit = 60 } = {}) {
 
     if (isUnread) {
       const progress = extractTaskProgress(item.id);
+      const costFields = resolveTaskCost(item.id);
       unread.push({
         ...item,
+        ...costFields,
         category: 'unread',
         isUnread: true,
         progress
@@ -651,20 +680,25 @@ export async function getTaskMonitorData({ sessionLimit = 60 } = {}) {
   }
 
   const unreadSet = new Set(unread.map(u => u.id));
-  const sessions = allItems.slice(0, sessionLimit).map(item => ({
-    id: item.id,
-    title: item.title,
-    workspaceName: item.workspaceName,
-    workspacePath: item.workspacePath,
-    pinned: item.pinned,
-    runState: item.runState,
-    isRunning: item.isRunning,
-    isUnread: unreadSet.has(item.id),
-    stepCount: item.stepCount,
-    updateTimeMs: item.updateTimeMs,
-    subagentTotal: item.subagentTotal,
-    subagentRunning: item.subagentRunning
-  }));
+  const sessions = allItems.slice(0, sessionLimit).map(item => {
+    const costInfo = costMap.get(item.id) || null;
+    return {
+      id: item.id,
+      title: item.title,
+      workspaceName: item.workspaceName,
+      workspacePath: item.workspacePath,
+      pinned: item.pinned,
+      runState: item.runState,
+      isRunning: item.isRunning,
+      isUnread: unreadSet.has(item.id),
+      stepCount: item.stepCount,
+      updateTimeMs: item.updateTimeMs,
+      subagentTotal: item.subagentTotal,
+      subagentRunning: item.subagentRunning,
+      estimatedCost: costInfo ? costInfo.total : null,
+      estimatedCostFormatted: costInfo ? costInfo.formatted : ''
+    };
+  });
 
   return {
     fetchedAt: nowMs,
@@ -914,7 +948,7 @@ export async function getActivityHeatmapAsync({ days = 365, force = false } = {}
 
   const topModels = Array.from(modelTotals.values())
     .sort((a, b) => b.totalTokens - a.totalTokens)
-    .slice(0, 6)
+    .slice(0, 5)
     .map(m => ({
       ...m,
       compact: formatCompactNumber(m.totalTokens),

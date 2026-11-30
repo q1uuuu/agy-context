@@ -153,10 +153,11 @@ function fmtResetShort(iso) {
 }
 
 function quotaStatus(pct) {
-  if (typeof pct !== 'number') return 'muted';
-  if (pct <= 15) return 'crit';
-  if (pct <= 40) return 'warn';
-  return 'ok';
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return 'muted';
+  if (pct >= 60) return 'high';
+  if (pct >= 30) return 'mid';
+  if (pct > 0) return 'low';
+  return 'empty';
 }
 
 const SPINNER_SVG = '<svg class="icon spinner" data-slot="spinner" data-icon="inline-start" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
@@ -470,18 +471,27 @@ function renderHeatmapView(data) {
   $('heatmap-range-sub').textContent = `${data.startDate} ~ ${data.endDate}`;
 
   // Render Heatmap Grid & Month labels
+  const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const grid = $('heatmap-grid');
   const monthsBar = $('heatmap-months');
   const cells = data.cells || [];
   const totalWeeks = Math.ceil(cells.length / 7);
   const monthLabels = new Array(totalWeeks).fill('');
   let lastMonth = '';
+  let lastLabeledWeek = -1;
   for (let w = 0; w < totalWeeks; w++) {
     const firstCell = cells[w * 7];
     if (firstCell?.date) {
       const m = firstCell.date.slice(0, 7);
       if (m !== lastMonth) {
-        monthLabels[w] = `${Number(firstCell.date.slice(5, 7))}月`;
+        const isTooCloseToNext = w === 0 && (
+          (cells[7]?.date && cells[7].date.slice(0, 7) !== m) ||
+          (cells[14]?.date && cells[14].date.slice(0, 7) !== m)
+        );
+        if (!isTooCloseToNext && (lastLabeledWeek < 0 || w - lastLabeledWeek >= 3)) {
+          monthLabels[w] = MONTH_SHORT[Number(firstCell.date.slice(5, 7)) - 1] || '';
+          lastLabeledWeek = w;
+        }
         lastMonth = m;
       }
     }
@@ -526,7 +536,7 @@ function renderHeatmapView(data) {
 
   // Render Top Models
   const topEl = $('ov-top-models-list');
-  const topModels = data.topModels || [];
+  const topModels = (data.topModels || []).slice(0, 5);
   if (topModels.length === 0) {
     topEl.innerHTML = renderEmptyState('暂无模型记录', '过去 365 天未检测到模型调用');
   } else {
@@ -580,6 +590,30 @@ function renderStepRow(s) {
   return `<li class="step-row ${esc(s.status)}"><span class="step-mark" aria-hidden="true">${icon}</span><span class="truncate">${esc(s.title)}</span></li>`;
 }
 
+function buildTaskCostBadgeHtml(task) {
+  if (!task?.estimatedCostFormatted) return '';
+  const detail = task.costDetail;
+  let tipAttr = `data-tip="当前会话预估 API 费用"`;
+  if (detail && typeof detail.total === 'number') {
+    const rows = [
+      { label: '预估总计', value: `${fmtUsdDetail(detail.total)}${detail.requestCount ? ` (${detail.requestCount}次)` : ''}` },
+      { label: '输入费用', value: fmtUsdDetail(detail.inputCost) },
+      { label: '缓存读取', value: fmtUsdDetail(detail.cachedCost) },
+      { label: '输出费用', value: fmtUsdDetail(detail.outputCost) }
+    ];
+    if (detail.cacheSaved > 0) {
+      rows.push({ label: '缓存节省', value: fmtUsdDetail(detail.cacheSaved) });
+    }
+    if (Array.isArray(detail.byModel) && detail.byModel.length > 0) {
+      for (const m of detail.byModel.slice(0, 3)) {
+        rows.push({ label: m.model, value: fmtUsdDetail(m.cost) });
+      }
+    }
+    tipAttr = `data-tip-json="${esc(JSON.stringify({ title: '会话预估 API 费用', rows }))}"`;
+  }
+  return `<span class="badge badge-secondary mono task-cost-badge shrink-0" data-slot="badge" ${tipAttr}>${esc(task.estimatedCostFormatted)}</span>`;
+}
+
 function renderTaskCard(task, isRunning) {
   const p = task.progress || {};
   const hasSteps = Array.isArray(p.steps) && p.steps.length > 0;
@@ -611,14 +645,18 @@ function renderTaskCard(task, isRunning) {
       : (task.summary ? `<div class="text-xs text-muted">${esc(task.summary)}</div>` : ''));
 
   const focusHtml = p.focus
-    ? `<div class="task-focus-pill"><span class="dot ${isRunning ? 'pulse' : 'ok'}"></span><span class="truncate">${esc(p.focus)}</span></div>`
+    ? `<div class="task-focus-pill"><span class="dot ${isRunning ? 'pulse' : 'done'}"></span><span class="truncate">${esc(p.focus)}</span></div>`
     : '';
+  const costBadgeHtml = buildTaskCostBadgeHtml(task);
 
   return `
     <article class="task-card" data-conv-id="${esc(task.id)}">
       <div class="task-card-head">
         <h3 class="task-title" data-open-session="${esc(task.id)}" title="点击查看完整上下文诊断">${esc(task.title)}</h3>
-        <span class="badge shrink-0 ${isRunning ? 'badge-running' : 'badge-ok'}">${isRunning ? '运行中' : '未读'}</span>
+        <div class="task-head-badges">
+          ${costBadgeHtml}
+          <span class="badge shrink-0 ${isRunning ? 'badge-running' : 'badge-done'}">${isRunning ? '运行中' : '未读'}</span>
+        </div>
       </div>
 
       <div class="task-meta-line mono">
@@ -643,7 +681,7 @@ function renderTaskCard(task, isRunning) {
 function buildTasksRenderSignature(running, unread) {
   const summarize = (arr) => arr.map(t => {
     const p = t.progress || {};
-    return `${t.id}:${t.updateTimeMs || 0}:${t.stepCount || 0}:${t.subagentRunning || 0}/${t.subagentTotal || 0}:${p.focus || ''}:${p.stepsDone || 0}/${p.stepsTotal || 0}:${p.latestActivity || ''}`;
+    return `${t.id}:${t.updateTimeMs || 0}:${t.stepCount || 0}:${t.estimatedCostFormatted || ''}:${t.subagentRunning || 0}/${t.subagentTotal || 0}:${p.focus || ''}:${p.stepsDone || 0}/${p.stepsTotal || 0}:${p.latestActivity || ''}`;
   }).join('|');
   return `${running.length}#${unread.length}#${summarize(running)}##${summarize(unread)}`;
 }
@@ -667,36 +705,44 @@ function renderTasksViews(data) {
   if (totalMonitored > 0) {
     badge.hidden = false;
     badge.textContent = String(totalMonitored);
-    badge.className = running.length > 0 ? 'rail-badge running' : 'rail-badge ok';
+    badge.className = running.length > 0 ? 'rail-badge running' : 'rail-badge done';
   } else {
     badge.hidden = true;
   }
 
   // Update Overview Collapsible Live Banner
   const ovDot = $('ov-live-dot');
-  ovDot.className = running.length > 0 ? 'dot pulse' : (unread.length > 0 ? 'dot ok' : 'dot');
+  ovDot.className = running.length > 0 ? 'dot pulse' : (unread.length > 0 ? 'dot done' : 'dot');
   const ovCounts = $('ov-live-counts');
   ovCounts.textContent = totalMonitored > 0
     ? `运行中 ${running.length} · 待查收 ${unread.length}`
     : '暂无活跃后台任务';
-  ovCounts.className = running.length > 0 ? 'badge badge-running' : (unread.length > 0 ? 'badge badge-ok' : 'badge');
+  ovCounts.className = running.length > 0 ? 'badge badge-running' : (unread.length > 0 ? 'badge badge-done' : 'badge');
 
   const ovCards = $('ov-live-cards');
-  const combined = [...running, ...unread].slice(0, 4);
+  const combined = [...running, ...unread].slice(0, 3);
+  ovCards.hidden = false;
   if (combined.length === 0) {
-    ovCards.hidden = true;
-    ovCards.innerHTML = '';
+    ovCards.innerHTML = renderEmptyState(
+      '暂无活跃任务',
+      '当前没有运行中或待查收的会话',
+      '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+      { compact: true }
+    );
   } else {
-    ovCards.hidden = false;
     ovCards.innerHTML = combined.map(t => {
       const p = t.progress || {};
       const isRun = t.category === 'running';
       const pct = p.stepsTotal > 0 ? `${p.stepsDone}/${p.stepsTotal}` : `${t.stepCount || 0} steps`;
+      const costBadge = buildTaskCostBadgeHtml(t);
       return `
         <button type="button" class="live-mini-card" data-open-session="${esc(t.id)}">
           <div class="row-between gap-2">
             <span class="font-semibold text-sm truncate">${esc(t.title)}</span>
-            <span class="badge shrink-0 ${isRun ? 'badge-running' : 'badge-ok'}">${isRun ? '运行中' : '未读'}</span>
+            <span class="task-head-badges">
+              ${costBadge}
+              <span class="badge shrink-0 ${isRun ? 'badge-running' : 'badge-done'}">${isRun ? '运行中' : '未读'}</span>
+            </span>
           </div>
           <div class="text-xs text-muted truncate">${esc(p.focus || p.latestActivity || t.summary || '--')}</div>
           <div class="row-between mono text-xs text-muted">
@@ -1061,7 +1107,8 @@ function renderAccounts(data) {
     const email = q.account.email || q.account.name || '--';
     const shortName = email.split('@')[0];
     avatarChar.textContent = shortName.slice(0, 1).toUpperCase();
-    chipDot.className = `avatar-badge ${typeof minPct === 'number' ? (minPct <= 15 ? 'crit' : minPct <= 40 ? 'warn' : 'ok') : ''}`;
+    const minStatus = quotaStatus(minPct);
+    chipDot.className = `avatar-badge ${minStatus !== 'muted' ? minStatus : ''}`;
     chipName.textContent = shortName;
     chipTxt.textContent = `最低余量 ${typeof minPct === 'number' ? `${minPct}%` : '--'}`;
   } else {
@@ -1100,14 +1147,11 @@ function renderAccounts(data) {
     const plan = q.account.planName || q.account.planTier;
     $('ac-plan').hidden = !plan;
     if (plan) $('ac-plan').textContent = plan;
-    const cr = q.credits;
     const syncTime = q.fetchedAt ? new Date(q.fetchedAt).toTimeString().slice(0, 8) : '--';
     if (q.fromDiskCache) {
       $('ac-credits').textContent = `缓存快照 · 同步于 ${syncTime}（等待实时桥接恢复）`;
     } else {
-      $('ac-credits').textContent = cr && typeof cr.available === 'number'
-        ? `AI Credits 可用: ${cr.available}`
-        : `最近同步: ${syncTime}`;
+      $('ac-credits').textContent = `最近同步: ${syncTime}`;
     }
 
     const groups = q.quotaGroups || [];
@@ -1214,7 +1258,7 @@ function renderSessionsList() {
   const filtered = q
     ? all.filter(s => (s.title || '').toLowerCase().includes(q) || (s.workspaceName || '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q))
     : all;
-  const sig = `${q}|${state.selectedSessionId}|${filtered.map(s => `${s.id}:${s.updateTimeMs || 0}:${s.isRunning ? 1 : 0}:${s.isUnread ? 1 : 0}:${s.stepCount || 0}`).join(',')}`;
+  const sig = `${q}|${state.selectedSessionId}|${filtered.map(s => `${s.id}:${s.updateTimeMs || 0}:${s.isRunning ? 1 : 0}:${s.isUnread ? 1 : 0}:${s.stepCount || 0}:${s.estimatedCostFormatted || ''}`).join(',')}`;
   const now = Date.now();
   if (sig === lastSessionsRenderSig && (now - lastSessionsRenderAt < 60000)) {
     return;
@@ -1230,15 +1274,22 @@ function renderSessionsList() {
   listEl.innerHTML = filtered.map(s => `
     <button type="button" class="session-item ${s.id === state.selectedSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}">
       <div class="row-between gap-2">
-        <span class="font-medium text-sm truncate">${s.pinned ? '★ ' : ''}${esc(s.title)}</span>
-        ${s.isRunning ? '<span class="dot pulse"></span>' : (s.isUnread ? '<span class="dot ok"></span>' : '')}
+        <span class="font-medium text-sm truncate">${esc(s.title)}</span>
+        ${s.isRunning ? '<span class="dot pulse"></span>' : (s.isUnread ? '<span class="dot done"></span>' : '')}
       </div>
       <div class="row-between mono text-xs text-muted">
         <span class="truncate">${esc(s.workspaceName || '全局')} · ${s.stepCount || 0} steps</span>
-        <span class="shrink-0">${esc(fmtRelative(s.updateTimeMs))}</span>
+        <span class="shrink-0">${s.estimatedCostFormatted ? `<span class="session-list-cost">${esc(s.estimatedCostFormatted)}</span> · ` : ''}${esc(fmtRelative(s.updateTimeMs))}</span>
       </div>
     </button>
   `).join('');
+}
+
+function fmtUsdDetail(val) {
+  const n = Number(val) || 0;
+  if (n <= 0) return '$0.00';
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(2)}`;
 }
 
 async function selectSession(convId) {
@@ -1251,6 +1302,9 @@ async function selectSession(convId) {
 
   $('se-cur-tokens').innerHTML = '<span data-slot="skeleton" class="skeleton skel-kpi"></span>';
   $('se-max-tokens').textContent = '--';
+  $('se-cost-val').textContent = metaItem?.estimatedCostFormatted || '$--';
+  delete $('se-cost-pill').dataset.tipJson;
+  $('se-cost-pill').dataset.tip = '正在计算会话费用...';
   $('se-usage-badge').textContent = '--%';
   $('se-usage-badge').className = 'badge';
   $('se-timeline-svg').hidden = true;
@@ -1267,6 +1321,9 @@ async function selectSession(convId) {
     if (seq !== sessionReqSeq || state.selectedSessionId !== convId) return;
     $('se-cur-tokens').textContent = '--';
     $('se-max-tokens').textContent = '--';
+    $('se-cost-val').textContent = '$--';
+    delete $('se-cost-pill').dataset.tipJson;
+    $('se-cost-pill').dataset.tip = '暂无会话费用数据';
     $('se-timeline-svg').hidden = true;
     $('se-timeline-empty').hidden = false;
     $('se-timeline-empty').innerHTML = renderEmptyState(
@@ -1289,7 +1346,47 @@ function renderSessionDetail(d) {
 
   $('se-cur-tokens').textContent = fmtCompact(cur);
   $('se-max-tokens').textContent = fmtCompact(limit);
-  $('se-data-src').textContent = d.meta?.isOfficialTelemetry ? '官方遥测' : 'Transcript 估算';
+
+  const cost = d.cost || null;
+  const costPill = $('se-cost-pill');
+  const costValEl = $('se-cost-val');
+  const totalCost = typeof cost?.total === 'number'
+    ? cost.total
+    : (typeof ov.estimatedCost === 'number' ? ov.estimatedCost : null);
+  if (totalCost !== null) {
+    const formatted = cost?.formatted || ov.estimatedCostFormatted || (totalCost > 0 && totalCost < 0.01 ? '<$0.01' : `$${totalCost.toFixed(2)}`);
+    costValEl.textContent = formatted;
+    const rows = [
+      { label: '预估总计', value: `${fmtUsdDetail(totalCost)}${cost?.requestCount ? ` (${cost.requestCount}次)` : ''}` }
+    ];
+    if (cost) {
+      rows.push({ label: '输入费用', value: fmtUsdDetail(cost.inputCost) });
+      rows.push({ label: '缓存读取', value: fmtUsdDetail(cost.cachedCost) });
+      rows.push({ label: '输出费用', value: fmtUsdDetail(cost.outputCost) });
+      if (cost.cacheSaved > 0) {
+        rows.push({ label: '缓存节省', value: fmtUsdDetail(cost.cacheSaved) });
+      }
+      if (Array.isArray(cost.byModel) && cost.byModel.length > 0) {
+        for (const m of cost.byModel.slice(0, 3)) {
+          rows.push({ label: m.model, value: fmtUsdDetail(m.cost) });
+        }
+      }
+    }
+    delete costPill.dataset.tip;
+    costPill.dataset.tipJson = JSON.stringify({ title: '当前会话 API 费用估算', rows });
+
+    const convId = d.meta?.conversationId || state.selectedSessionId;
+    const listItem = (state.tasks?.sessions || []).find(s => s.id === convId);
+    if (listItem && totalCost > 0 && listItem.estimatedCostFormatted !== formatted) {
+      listItem.estimatedCost = totalCost;
+      listItem.estimatedCostFormatted = formatted;
+      renderSessionsList();
+    }
+  } else {
+    costValEl.textContent = '$--';
+    delete costPill.dataset.tipJson;
+    costPill.dataset.tip = '暂无会话费用估算';
+  }
 
   const badge = $('se-usage-badge');
   badge.textContent = `${pct}%`;

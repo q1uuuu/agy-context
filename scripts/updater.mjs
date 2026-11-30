@@ -12,7 +12,11 @@ import http from 'node:http';
 import cp from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getLanguageServerAuth } from './context-analyzer.mjs';
-import { callSidecarApi } from './sidecar-bridge.mjs';
+import {
+  callSidecarApi,
+  readSidecarRuntime,
+  clearPendingMcpRefresh
+} from './sidecar-bridge.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -428,6 +432,19 @@ function spawnDetachedSidecarRpcSequence(cand, actions, delayBetweenMs = 600) {
 }
 
 /**
+ * Refreshes MCP servers via Antigravity Connect-RPC.
+ * Tries full config rescan `{}` first so newly re-added plugins (e.g. after uninstall -> install)
+ * re-register mcp_config.json, then falls back to targeted serverName refresh.
+ */
+export async function refreshMcpServerViaLs(cand) {
+  if (!cand?.port || !cand?.csrf) return false;
+  if (await sendLsJsonRpc(cand, 'RefreshMcpServers', {})) {
+    return true;
+  }
+  return sendLsJsonRpc(cand, 'RefreshMcpServers', { serverName: 'agy-context_dashboard' });
+}
+
+/**
  * Restarts (or stops) Sidecar & MCP App services via Antigravity Connect-RPC.
  * Safe to invoke from inside the Sidecar process itself (detaches DISABLE->ENABLE
  * so Sidecar termination never aborts ENABLE or RefreshMcpServers).
@@ -448,25 +465,26 @@ export async function restartSidecarService({ allowSelfRespawn = true, mode = 'r
   for (const cand of candidates) {
     if (!cand.port || !cand.csrf) continue;
     try {
+      if (mode === 'refresh-mcp') {
+        mcpRefreshed = await refreshMcpServerViaLs(cand);
+        if (mcpRefreshed) return true;
+        continue;
+      }
+
       if (mode === 'stop') {
         if (!skipMcp) {
-          mcpRefreshed = await sendLsJsonRpc(cand, 'RefreshMcpServers', { serverName: 'agy-context_dashboard' });
+          mcpRefreshed = await refreshMcpServerViaLs(cand);
         }
-        if (isSidecarProcess) {
-          const disabled1 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context/context-panel', action: 'SIDECAR_ACTION_DISABLE' });
-          const disabled2 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context', action: 'SIDECAR_ACTION_DISABLE' });
-          if (disabled1 || disabled2 || mcpRefreshed) return true;
-        } else {
-          const disabled1 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context/context-panel', action: 'SIDECAR_ACTION_DISABLE' });
-          const disabled2 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context', action: 'SIDECAR_ACTION_DISABLE' });
-          if (disabled1 || disabled2 || mcpRefreshed) return true;
-        }
+        const disabled1 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context/context-panel', action: 'SIDECAR_ACTION_DISABLE' });
+        const disabled2 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context', action: 'SIDECAR_ACTION_DISABLE' });
+        if (disabled1 || disabled2 || mcpRefreshed) return true;
         continue;
       }
 
       // Always refresh MCP server BEFORE restarting Sidecar so in-process Sidecar calls complete cleanly
       if (!skipMcp && !mcpRefreshed) {
-        mcpRefreshed = await sendLsJsonRpc(cand, 'RefreshMcpServers', { serverName: 'agy-context_dashboard' });
+        mcpRefreshed = await refreshMcpServerViaLs(cand);
+        if (mcpRefreshed) clearPendingMcpRefresh();
       }
 
       if (isSidecarProcess) {
@@ -493,9 +511,13 @@ export async function restartSidecarService({ allowSelfRespawn = true, mode = 'r
     } catch {}
   }
 
+  if (mode === 'refresh-mcp') {
+    return Boolean(mcpRefreshed);
+  }
+
   // When running inside the Sidecar process itself and ManageSidecar RPC didn't handle restart,
   // exit cleanly so Antigravity's Sidecar supervisor ("restart_policy": "always") respawns it with fresh code.
-  if (mode !== 'stop' && allowSelfRespawn && isSidecarProcess && !sidecarManaged) {
+  if (mode === 'restart' && allowSelfRespawn && isSidecarProcess && !sidecarManaged) {
     setTimeout(() => {
       process.exit(0);
     }, 120);
@@ -508,10 +530,10 @@ export async function restartSidecarService({ allowSelfRespawn = true, mode = 'r
 /**
  * Invoked by install/uninstall scripts (both inside Antigravity and from external terminals)
  * to restart or stop Sidecar + MCP App services reliably.
- * @param {{ mode?: 'restart'|'stop' }} [options]
+ * @param {{ mode?: 'restart'|'stop', waitForSidecarMs?: number }} [options]
  * @returns {Promise<{ ok: boolean, method?: string, sidecarOk?: boolean, mcpOk?: boolean, reason?: string }>}
  */
-export async function reloadPluginServices({ mode = 'restart' } = {}) {
+export async function reloadPluginServices({ mode = 'restart', waitForSidecarMs = 0 } = {}) {
   const auth = await getLanguageServerAuth(true);
   const candidates = auth?.candidates?.length
     ? auth.candidates
@@ -527,7 +549,7 @@ export async function reloadPluginServices({ mode = 'restart' } = {}) {
       if (mode === 'stop') {
         const d1 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context/context-panel', action: 'SIDECAR_ACTION_DISABLE' });
         const d2 = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context', action: 'SIDECAR_ACTION_DISABLE' });
-        mcpOk = await sendLsJsonRpc(cand, 'RefreshMcpServers', { serverName: 'agy-context_dashboard' });
+        mcpOk = await refreshMcpServerViaLs(cand);
         sidecarOk = Boolean(d1 || d2);
         if (sidecarOk || mcpOk) {
           usedLsRpc = true;
@@ -539,7 +561,8 @@ export async function reloadPluginServices({ mode = 'restart' } = {}) {
           await new Promise(r => setTimeout(r, 650));
         }
         const enabled = await sendLsJsonRpc(cand, 'ManageSidecar', { sidecarId: 'agy-context/context-panel', action: 'SIDECAR_ACTION_ENABLE' });
-        mcpOk = await sendLsJsonRpc(cand, 'RefreshMcpServers', { serverName: 'agy-context_dashboard' });
+        mcpOk = await refreshMcpServerViaLs(cand);
+        if (mcpOk) clearPendingMcpRefresh();
         sidecarOk = Boolean(enabled || disabled);
         if (sidecarOk || mcpOk) {
           usedLsRpc = true;
@@ -569,6 +592,31 @@ export async function reloadPluginServices({ mode = 'restart' } = {}) {
 
   if (usedLsRpc) {
     return { ok: true, method: 'ls-rpc', sidecarOk, mcpOk };
+  }
+
+  // After uninstall -> install, Antigravity's directory watcher takes a moment to respawn Sidecar.
+  // Poll for the new runtime descriptor and trigger non-destructive MCP refresh via the Sidecar bridge.
+  const waitBudgetMs = Math.max(0, Number(waitForSidecarMs) || 0);
+  if (mode === 'restart' && waitBudgetMs > 0) {
+    const deadline = Date.now() + waitBudgetMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (!readSidecarRuntime()) continue;
+      const bridged = await callSidecarApi('/api/plugin/reload', {
+        method: 'POST',
+        body: { mode: 'refresh-mcp' },
+        timeoutMs: 4000
+      });
+      if (bridged && bridged.success) {
+        clearPendingMcpRefresh();
+        return {
+          ok: true,
+          method: 'sidecar-bridge-delayed',
+          sidecarOk: true,
+          mcpOk: true
+        };
+      }
+    }
   }
 
   return { ok: false, reason: 'ls_unreachable' };

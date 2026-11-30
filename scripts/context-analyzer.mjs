@@ -141,7 +141,9 @@ const sessionPerfCache = new Map();
 const transcriptParseCache = new Map();
 
 function setBoundedCache(cacheMap, key, value, maxSize) {
-  if (!cacheMap.has(key) && cacheMap.size >= maxSize) {
+  if (cacheMap.has(key)) {
+    cacheMap.delete(key);
+  } else if (cacheMap.size >= maxSize) {
     const oldestKey = cacheMap.keys().next().value;
     if (oldestKey !== undefined) cacheMap.delete(oldestKey);
   }
@@ -325,7 +327,7 @@ export function getModelPricing(modelName) {
 
   // Explicitly ignore deprecated / discontinued models
   if (lower.includes('1.5') || lower.includes('gemini-3-flash') || lower.includes('gemini 3 flash') || lower.includes('3.5') || lower.includes('3-5')) {
-    modelPricingCache.set(lower, null);
+    setBoundedCache(modelPricingCache, lower, null, 128);
     return null;
   }
 
@@ -345,7 +347,7 @@ export function getModelPricing(modelName) {
     }
   }
 
-  modelPricingCache.set(lower, matched || null);
+  setBoundedCache(modelPricingCache, lower, matched || null, 128);
   return matched || null;
 }
 
@@ -509,7 +511,7 @@ function loadDiskTokenIndex() {
       const stepRecords = Array.isArray(item.stepRecords)
         ? item.stepRecords.map(sr => ({ ts: sr[0] || null, textComplete: Boolean(sr[1]) }))
         : [];
-      dbParseCache.set(dbPath, {
+      setBoundedCache(dbParseCache, dbPath, {
         sig: item.sig,
         archivedCount: Number(item.archivedCount || 0),
         lastGenIdx: item.lastGenIdx !== undefined ? Number(item.lastGenIdx) : -1,
@@ -523,7 +525,7 @@ function loadDiskTokenIndex() {
         totalGenerations: Number(item.totalGenerations || 0),
         skippedLarge: Number(item.skippedLarge || 0),
         hasPerfScan: Boolean(item.hasPerfScan)
-      });
+      }, 512);
     }
   } catch (err) {
     console.warn('[agy-context] Failed to load disk token index:', err.message);
@@ -1391,10 +1393,10 @@ function finalizeDbScanDecision(decision, ctx, perfState, scanRes) {
 
   if (!scanRes.unchanged && postDbSig) {
     entry.sig = postDbSig;
-    dbParseCache.set(dbPath, entry);
+    setBoundedCache(dbParseCache, dbPath, entry, 512);
     diskIndexDirty = true;
   } else if (scanRes.unchanged && postDbSig && postDbSig !== prevSig) {
-    dbParseCache.set(dbPath, { ...entry, sig: postDbSig });
+    setBoundedCache(dbParseCache, dbPath, { ...entry, sig: postDbSig }, 512);
     diskIndexDirty = true;
   }
 
@@ -2450,8 +2452,109 @@ function findConversationDbPath(conversationId) {
   return null;
 }
 
+export function formatSessionCost(amount) {
+  const num = Number(amount) || 0;
+  if (num <= 0) return '$0.00';
+  if (num < 0.01) return '<$0.01';
+  return `$${num.toFixed(2)}`;
+}
+
+function computeCostSummaryFromEvents(events, source = 'session_db') {
+  let inputCost = 0;
+  let cachedCost = 0;
+  let outputCost = 0;
+  let cacheSaved = 0;
+  let totalInputTokens = 0;
+  let totalCachedTokens = 0;
+  let totalOutputTokens = 0;
+  let requestCount = 0;
+  const byModelMap = new Map();
+
+  for (const e of events || []) {
+    const inp = Number(e.input_tokens) || 0;
+    const cac = Number(e.cached_tokens) || 0;
+    const out = Number(e.output_tokens) || 0;
+    if (inp === 0 && cac === 0 && out === 0) continue;
+
+    const modelName = String(e.model || '未知模型').trim() || '未知模型';
+    const pricing = getModelPricing(modelName);
+    const evInpCost = pricing ? (inp / 1e6) * pricing.input : 0;
+    const evCacCost = pricing ? (cac / 1e6) * pricing.cached : 0;
+    const evOutCost = pricing ? (out / 1e6) * pricing.output : 0;
+    const evTotal = evInpCost + evCacCost + evOutCost;
+    const evSaved = pricing ? (cac / 1e6) * Math.max(0, pricing.input - pricing.cached) : 0;
+
+    inputCost += evInpCost;
+    cachedCost += evCacCost;
+    outputCost += evOutCost;
+    cacheSaved += evSaved;
+    totalInputTokens += inp;
+    totalCachedTokens += cac;
+    totalOutputTokens += out;
+    requestCount += 1;
+
+    let m = byModelMap.get(modelName);
+    if (!m) {
+      m = { model: modelName, cost: 0, requests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
+      byModelMap.set(modelName, m);
+    }
+    m.cost += evTotal;
+    m.requests += 1;
+    m.inputTokens += inp;
+    m.cachedTokens += cac;
+    m.outputTokens += out;
+  }
+
+  const total = inputCost + cachedCost + outputCost;
+  const byModel = Array.from(byModelMap.values())
+    .map(m => ({ ...m, cost: Number(m.cost.toFixed(6)), formatted: formatSessionCost(m.cost) }))
+    .sort((a, b) => b.cost - a.cost);
+
+  return {
+    total: Number(total.toFixed(6)),
+    formatted: formatSessionCost(total),
+    inputCost: Number(inputCost.toFixed(6)),
+    cachedCost: Number(cachedCost.toFixed(6)),
+    outputCost: Number(outputCost.toFixed(6)),
+    cacheSaved: Number(cacheSaved.toFixed(6)),
+    requestCount,
+    totalInputTokens,
+    totalCachedTokens,
+    totalOutputTokens,
+    source,
+    byModel
+  };
+}
+
 /**
- * 解析当前会话独立 SQLite 库中的 gen_metadata，统计首字延迟与生成速度
+ * Returns cached per-session cost map keyed by conversationId from in-memory dbParseCache (zero SQLite I/O).
+ * @returns {Map<string, { total: number, formatted: string }>}
+ */
+export function getCachedSessionCostMap() {
+  loadDiskTokenIndex();
+  const map = new Map();
+  for (const [dbPath, entry] of dbParseCache.entries()) {
+    if (!entry || !Array.isArray(entry.events) || entry.events.length === 0) continue;
+    const convId = path.basename(dbPath, '.db');
+    if (!convId) continue;
+    let total = 0;
+    for (const e of entry.events) {
+      const pricing = getModelPricing(e.model);
+      if (!pricing) continue;
+      total +=
+        ((Number(e.input_tokens) || 0) / 1e6) * pricing.input +
+        ((Number(e.cached_tokens) || 0) / 1e6) * pricing.cached +
+        ((Number(e.output_tokens) || 0) / 1e6) * pricing.output;
+    }
+    if (total > 0) {
+      map.set(convId, { total: Number(total.toFixed(6)), formatted: formatSessionCost(total) });
+    }
+  }
+  return map;
+}
+
+/**
+ * 解析当前会话独立 SQLite 库中的 gen_metadata，统计首字延迟、生成速度与精确 API 费用
  * @param {string} conversationId
  * @returns {object|null}
  */
@@ -2522,6 +2625,7 @@ export function analyzeSessionPerformance(conversationId) {
     let sumOutputTokens = 0;
     let sumTotalDuration = 0;
     let durationTurnCount = 0;
+    const costEvents = [];
 
     for (let ordinal = 0; ordinal < genRows.length; ordinal++) {
       const r = genRows[ordinal];
@@ -2539,6 +2643,22 @@ export function analyzeSessionPerformance(conversationId) {
       const bodyTokens = usage ? (getVarintField(10, usage) || 0) : 0;
       const firstTextSec = getDuration(getBytesField(11, wrapped));
       const streamSec = getDuration(getBytesField(12, wrapped));
+
+      if (usage) {
+        const sysPrompt = getVarintField(1, usage) || 0;
+        const rawInp = getVarintField(2, usage) || 0;
+        const cacheTok = getVarintField(5, usage) || 0;
+        const inpTok = sysPrompt + rawInp;
+        const modelLabel = getStringField(21, wrapped) || getStringField(19, wrapped) || '未知模型';
+        if (inpTok > 0 || cacheTok > 0 || outputTokens > 0) {
+          costEvents.push({
+            model: modelLabel,
+            input_tokens: inpTok,
+            cached_tokens: cacheTok,
+            output_tokens: outputTokens
+          });
+        }
+      }
 
       if (firstTextSec && firstTextSec > 0) {
         ttftValues.push(firstTextSec);
@@ -2607,7 +2727,8 @@ export function analyzeSessionPerformance(conversationId) {
         avgSeconds: durationTurnCount > 0 ? sumTotalDuration / durationTurnCount : null,
         latestSeconds: latestTotalDuration,
         sampleCount: durationTurnCount
-      }
+      },
+      cost: costEvents.length > 0 ? computeCostSummaryFromEvents(costEvents, 'session_db') : null
     };
     const postDbSig = getDbFileSignature(dbPath) || dbSig;
     if (postDbSig) {
@@ -3004,6 +3125,17 @@ export async function analyzeTranscript(transcriptPath, options = {}) {
   }
 
   const performance = conversationId ? analyzeSessionPerformance(conversationId) : null;
+  const sessionCost = (performance && performance.cost)
+    ? performance.cost
+    : computeCostSummaryFromEvents(
+        [{
+          model: localParsed.modelName,
+          input_tokens: localParsed.totalInputTokens,
+          cached_tokens: localParsed.totalCacheReadTokens,
+          output_tokens: localParsed.totalOutputTokens
+        }],
+        'transcript_fallback'
+      );
 
   return {
     meta: {
@@ -3024,8 +3156,11 @@ export async function analyzeTranscript(transcriptPath, options = {}) {
       cacheTokens: localParsed.totalCacheReadTokens,
       uncachedTokens: localParsed.totalInputTokens,
       totalOutputTokens: localParsed.totalOutputTokens,
-      totalModelTurns: localParsed.totalModelTurns
+      totalModelTurns: localParsed.totalModelTurns,
+      estimatedCost: sessionCost.total,
+      estimatedCostFormatted: sessionCost.formatted
     },
+    cost: sessionCost,
     performance,
     breakdown,
     toolStats: localParsed.toolStats,

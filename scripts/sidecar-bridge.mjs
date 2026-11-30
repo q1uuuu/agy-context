@@ -17,6 +17,42 @@ export function getSidecarRuntimePath() {
   return path.join(getPluginDataDir(), 'sidecar-runtime.json');
 }
 
+export function getPendingMcpRefreshPath() {
+  return path.join(getPluginDataDir(), 'pending-mcp-refresh.flag');
+}
+
+export function markPendingMcpRefresh() {
+  const flagPath = getPendingMcpRefreshPath();
+  const dir = path.dirname(flagPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(dir, 0o700); } catch {}
+    }
+  }
+  fs.writeFileSync(flagPath, `${new Date().toISOString()}\n`, { encoding: 'utf8', mode: 0o600 });
+  return flagPath;
+}
+
+export function hasPendingMcpRefresh() {
+  try {
+    return fs.existsSync(getPendingMcpRefreshPath());
+  } catch {
+    return false;
+  }
+}
+
+export function clearPendingMcpRefresh() {
+  const flagPath = getPendingMcpRefreshPath();
+  try {
+    if (fs.existsSync(flagPath)) {
+      fs.unlinkSync(flagPath);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function writeSidecarRuntime({ port, host = '127.0.0.1', token = '' }) {
   const runtimePath = getSidecarRuntimePath();
   const dir = path.dirname(runtimePath);
