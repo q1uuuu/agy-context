@@ -759,6 +759,15 @@
                     </div>
                   </div>
 
+                  <div class="target-row">
+                    <div class="stack gap-1 min-w-0">
+                      <label class="text-sm font-medium" for="sy-assessor-chk">关闭后台安全审查（三层 Monitor）</label>
+                      <span class="text-xs text-muted">让 <span class="mono">config.CommandAssessorEnabled</span> 恒返回 false，<span class="mono">agy_tool_safety</span> / <span class="mono">sir_flash_lite</span> / <span class="mono">severe_internal_risks_agy</span> 不再注册，不再消耗模型额度。与上下文档位互不影响；Antigravity 更新后重新打开一次即可。</span>
+                      <span id="sy-assessor-status" class="text-xs text-muted">--</span>
+                    </div>
+                    <input type="checkbox" role="switch" id="sy-assessor-chk" class="ui-switch shrink-0" data-slot="switch" aria-label="关闭后台安全审查" />
+                  </div>
+
                   <div id="sy-log-card" class="terminal-card" hidden>
                     <div class="terminal-head">
                       <span class="mono">Execution Output</span>

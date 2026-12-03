@@ -23,7 +23,7 @@ import {
   getLocalVersion,
   restartSidecarService
 } from '../../scripts/updater.mjs';
-import { getOverallUnlockStatus, applyUnlock, restoreOriginal, savePreset, getSavedPreset } from '../../scripts/context-unlocker.mjs';
+import { getOverallUnlockStatus, applyUnlock, restoreOriginal, savePreset, getSavedPreset, setAssessorDisabled } from '../../scripts/context-unlocker.mjs';
 import {
   fetchAccountQuota,
   listAccounts,
@@ -644,6 +644,19 @@ const server = createServer(async (req, res) => {
     try {
       const payload = await readJsonBody(req);
       const result = await restoreOriginal(payload.target || 'desktop');
+      invalidateSharedUnlock();
+      sendJson(res, 200, result, req, false);
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, { error: err.message }, req);
+    }
+    return;
+  }
+
+  // API: Toggle Gate S (keep the Jetski command assessor / background safety monitors disabled)
+  if (url.pathname === '/api/context/assessor' && req.method === 'POST') {
+    try {
+      const payload = await readJsonBody(req);
+      const result = await setAssessorDisabled(Boolean(payload.disabled), payload.target || 'all');
       invalidateSharedUnlock();
       sendJson(res, 200, result, req, false);
     } catch (err) {

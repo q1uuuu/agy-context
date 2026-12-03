@@ -110,6 +110,7 @@
   - 动态检测桌面端 Language Server 与 CLI 运行状态。
   - 支持 **`256K` (官方默认)**、**`512K` (均衡扩展)**、**`900K` (长上下文)** 档位切换，执行前自动 SHA-256 备份，随时一键完整还原。
   - 内置 OTA 检查，发现新版本可在看板内直接查看 Release Notes 并一键完成跨平台覆盖与热重载。
+  - **关闭后台安全审查（可选开关，arm64）**：每次工具调用前后，Cortex 会静默跑三层 monitor（`agy_tool_safety` → `sir_flash_lite` → `severe_internal_risks_agy`），不显示在对话里却持续消耗模型额度。开关把 `config.CommandAssessorEnabled` 改为恒返回 false，三层 monitor 不再注册；与上下文档位互不影响，Antigravity 更新后重新打开一次即可，「还原备份」会一并还原。
 
 ---
 
@@ -130,7 +131,7 @@
 
 * **宿主应用**：Google Antigravity
 * **Node.js**：`>= 18.0`（插件运行时优先使用 Antigravity 内置 `node:sqlite`；独立终端运行时可选系统 `sqlite3`）
-* **Python 3**：仅在使用「上下文窗口解锁」修改本地 Go 二进制时需要系统具备 `python3` / `python`
+* **Python 3**：仅在使用「上下文窗口解锁」或「关闭后台安全审查」修改本地 Go 二进制时需要系统具备 `python3` / `python`；「关闭后台安全审查」目前只支持 arm64（Apple Silicon / arm64 Linux）
 
 ---
 

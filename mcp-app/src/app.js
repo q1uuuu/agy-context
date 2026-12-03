@@ -1733,6 +1733,23 @@ function renderUnlockStatus(d) {
 
   const hasBackup = Boolean(d.desktop?.hasBackup || d.cli?.hasBackup);
   $('sy-restore-btn').disabled = !hasBackup;
+
+  renderAssessorStatus(d);
+}
+
+function renderAssessorStatus(d) {
+  const chk = $('sy-assessor-chk');
+  const status = $('sy-assessor-status');
+  if (!chk || !status) return;
+  const label = (info) => {
+    if (!info || !info.exists) return '未找到';
+    return info.assessorDisabled ? '已关闭' : '开启中';
+  };
+  const usable = Boolean((d.desktop?.exists) || (d.cli?.exists));
+  const allOff = [d.desktop, d.cli].filter(i => i?.exists).every(i => i.assessorDisabled);
+  chk.disabled = !usable;
+  chk.checked = usable && allOff;
+  status.textContent = `桌面端: ${label(d.desktop)} · agy CLI: ${label(d.cli)}`;
 }
 
 async function loadUpdateStatus(force = false) {
@@ -2356,6 +2373,23 @@ function wireEvents() {
       }
     })
   );
+
+  $('sy-assessor-chk').addEventListener('change', async () => {
+    const chk = $('sy-assessor-chk');
+    const disabled = chk.checked;
+    chk.disabled = true;
+    $('sy-log-card').hidden = false;
+    $('sy-log-box').textContent = disabled ? '正在关闭后台安全审查...' : '正在恢复后台安全审查...';
+    try {
+      const res = await callTool('app_unlock_action', { action: 'assessor', disabled, target: 'all' });
+      $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
+      showToast(res.message || (res.success ? (disabled ? '后台安全审查已关闭，重启 Antigravity 后生效' : '后台安全审查已恢复') : '操作失败'), res.success ? 'ok' : 'error');
+    } catch (err) {
+      $('sy-log-box').textContent = err.message;
+      showToast(`操作异常: ${err.message}`, 'error');
+    }
+    await loadUnlockStatus(true);
+  });
 
   $('sy-restore-btn').addEventListener('click', () =>
     withButtonLoading($('sy-restore-btn'), '还原中...', async () => {
