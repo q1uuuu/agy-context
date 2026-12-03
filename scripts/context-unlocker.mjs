@@ -979,7 +979,7 @@ export async function setAssessorDisabled(disabled, target = 'all') {
     if (!res.success) allSuccess = false;
   }
 
-  const outputSummary = results.map(r => `[${r.name}] ${r.success ? (disabled ? '已关闭后台安全审查' : '已恢复后台安全审查') : '失败'}\n${r.output}`).join('\n\n');
+  const outputSummary = results.map(r => `[${r.name}] ${r.success ? (disabled ? '已绕过工具验证' : '已恢复工具验证') : '失败'}\n${r.output}`).join('\n\n');
   clearUnlockCaches();
   const restartHint = process.platform === 'darwin'
     ? '请完全退出并重启 Antigravity 应用（Cmd+Q）以加载新进程。'
@@ -988,7 +988,7 @@ export async function setAssessorDisabled(disabled, target = 'all') {
   return {
     success: allSuccess,
     message: allSuccess
-      ? `${disabled ? '后台安全审查已关闭' : '后台安全审查已恢复'}！${restartHint}`
+      ? `${disabled ? '已绕过工具验证' : '工具验证已恢复'}！${restartHint}`
       : '操作过程中遇到部分异常，请查看详情。',
     output: outputSummary
   };
