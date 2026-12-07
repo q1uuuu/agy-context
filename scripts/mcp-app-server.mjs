@@ -38,7 +38,8 @@ import {
   applyUnlock,
   restoreOriginal,
   savePreset,
-  getSavedPreset
+  getSavedPreset,
+  setAssessorDisabled
 } from './context-unlocker.mjs';
 import {
   checkForUpdates,
@@ -202,7 +203,8 @@ const TOOLS = [
         action: { type: 'string' },
         force: { type: 'boolean' },
         preset: { type: 'string' },
-        target: { type: 'string' }
+        target: { type: 'string' },
+        disabled: { type: 'boolean' }
       }
     },
     _meta: APP_ONLY_META
@@ -654,6 +656,16 @@ async function handleToolCall(name, args = {}) {
         })) || await applyUnlock(args.target || 'desktop');
         warmCache.unlockStatus = null;
         return toolOk(result.success ? 'Unlock applied.' : (result.message || 'Unlock failed'), result);
+      }
+      if (action === 'assessor') {
+        const disabled = Boolean(args.disabled);
+        const result = (await callSidecarApi('/api/context/assessor', {
+          method: 'POST',
+          body: { disabled, target: args.target || 'all' },
+          timeoutMs: 15000
+        })) || await setAssessorDisabled(disabled, args.target || 'all');
+        warmCache.unlockStatus = null;
+        return toolOk(result.success ? (disabled ? 'Command assessor disabled.' : 'Command assessor restored.') : (result.message || 'Assessor toggle failed'), result);
       }
       if (action === 'restore') {
         const result = (await callSidecarApi('/api/context/restore', {

@@ -2730,6 +2730,39 @@ textarea:focus-visible,
   border-bottom: none;
 }
 
+.assessor-row {
+  align-items: flex-start;
+  padding: 12px;
+}
+
+.assessor-row .ui-switch {
+  margin-top: 2px;
+}
+
+.assessor-details summary {
+  cursor: pointer;
+  font-size: var(--text-xs, 12px);
+  color: var(--muted-foreground);
+  user-select: none;
+}
+
+.assessor-details summary:hover {
+  color: var(--foreground);
+}
+
+.assessor-notes {
+  margin: var(--space-2, 8px) 0 0;
+  padding-left: 1.2em;
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-xs, 12px);
+  line-height: 1.6;
+}
+
+.assessor-notes strong {
+  color: var(--foreground);
+}
+
 .terminal-card {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);

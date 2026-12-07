@@ -41,6 +41,16 @@ Usage:
     python3 agy-patch.py --binary ~/.local/bin/agy --in-place
     python3 agy-patch.py --binary ~/.local/bin/agy --locate
     python3 agy-patch.py --binary ~/.local/bin/agy --dry-run
+    python3 agy-patch.py --binary ~/.local/bin/agy --in-place --disable-assessor --assessor-only
+    python3 agy-patch.py --binary ~/.local/bin/agy --in-place --enable-assessor
+
+Optional Gate S (opt-in, arm64 only): config.CommandAssessorEnabled -> return false.
+    The Jetski command assessor (agy_tool_safety -> sir_flash_lite -> severe_internal_risks_agy
+    background safety monitors) is gated on CommandAssessorConfig.Enabled, which defaults to
+    false and is only flipped on by augmentConversationalConfigWithExperiment when
+    CommandAssessorEnabled(ctx, cfg) (Mendel flag enable/disable-command-assessor) is true.
+    Making that function return false keeps the hook from being registered at all, so the
+    three monitors stop consuming model quota. --enable-assessor restores the original prologue.
 """
 
 import argparse
@@ -64,6 +74,12 @@ FUNC_CHECKPOINT = "utils.GetCheckpointConfig"
 FUNC_EXP_CHECKPOINT = "config.applyFeatureProviderCheckpointOverrideConfig"
 FUNC_SELECT_EXP_KEY = "config.selectCheckpointExperimentKey"
 FUNC_OVERRIDE = "store.AutoCompactOverride"
+FUNC_ASSESSOR = "config.CommandAssessorEnabled"
+FUNC_OVERRIDE_SPEC = "store.AutoCompactOverrideSpec"   # agy >= 1.5.25
+
+# Gate S: Go arm64 function prologue "ldr x16,[x28,#0x10] ; cmp sp,x16" -> "mov w0,#0 ; ret"
+ASSESSOR_PROLOGUE_ARM64 = bytes.fromhex("900b40f9ff6330eb")
+RET_FALSE_ARM64 = struct.pack("<II", 0x52800000, 0xD65F03C0)      # mov w0,#0 ; ret
 
 NOP_ARM64 = struct.pack("<I", 0xD503201F)
 RET_TRUE_ARM64 = struct.pack("<II", 0x52800020, 0xD65F03C0)      # mov w0,#1 ; ret
@@ -705,12 +721,24 @@ def patch_env(data, funcs, text_va, text_off, arch):
 
     hits = [m.start() for m in re.finditer(re.escape(GETENV_STUB_ARM64), body)]
     if len(hits) != 1:
-        # Check if `bl os.Getenv` is already wired inside store.AutoCompactOverride
         getenv_va = text_va + funcs["os.Getenv"][0]
+        # (a) an earlier run of this script wired `bl os.Getenv` directly into store.AutoCompactOverride
         for rel in range(0, len(body) - 4, 4):
             w = struct.unpack_from("<I", body, rel)[0]
             if decode_bl_target(site_va + rel, w) == getenv_va:
                 return False, f"[EnvFix] {FUNC_OVERRIDE}: already patched"
+        # (b) agy >= 1.5.25 reads the env var natively: the folded stub was moved into
+        #     store.AutoCompactOverrideSpec, which calls os.Getenv + strings.TrimSpace itself
+        spec = funcs.get(FUNC_OVERRIDE_SPEC)
+        if spec:
+            spec_va = text_va + spec[0]
+            spec_body = bytes(data[text_off + spec[0]:text_off + spec[0] + (spec[1] or 128)])
+            calls_getenv = any(
+                decode_bl_target(spec_va + rel, struct.unpack_from("<I", spec_body, rel)[0]) == getenv_va
+                for rel in range(0, len(spec_body) - 4, 4))
+            if calls_getenv:
+                return False, (f"[EnvFix] {FUNC_OVERRIDE}: not needed, "
+                               f"{FUNC_OVERRIDE_SPEC} reads {ENV_NAME.decode()} natively")
         raise PatchError(f"{FUNC_OVERRIDE}: expected 1 folded Getenv stub, found {len(hits)}")
 
     site = start + hits[0]
@@ -730,6 +758,44 @@ def patch_env(data, funcs, text_va, text_off, arch):
     data[site:site + 16] = b"".join(struct.pack("<I", w) for w in words)
     return True, (f"[EnvFix] {FUNC_OVERRIDE}: restored {ENV_NAME.decode()} "
                   f"(strings.TrimSpace -> os.Getenv @ {bl_pc:#x})")
+
+
+# Gate S (optional): config.CommandAssessorEnabled -> return false
+
+def assessor_state(data, funcs, text_off):
+    """'missing' | 'disabled' | 'enabled' | 'unknown'"""
+    if FUNC_ASSESSOR not in funcs:
+        return "missing"
+    eoff, _sz = funcs[FUNC_ASSESSOR]
+    cur = bytes(data[text_off + eoff:text_off + eoff + len(RET_FALSE_ARM64)])
+    if cur == RET_FALSE_ARM64:
+        return "disabled"
+    if cur == ASSESSOR_PROLOGUE_ARM64:
+        return "enabled"
+    return "unknown"
+
+
+def patch_gate_s_assessor(data, funcs, text_va, text_off, arch, disable=True):
+    state = assessor_state(data, funcs, text_off)
+    if state == "missing":
+        return False, f"[Gate S] {FUNC_ASSESSOR}: not present in binary (skipped)"
+    if arch != "arm64":
+        return False, f"[Gate S] {FUNC_ASSESSOR}: only arm64 is supported (arch={arch})"
+    eoff, _sz = funcs[FUNC_ASSESSOR]
+    entry = text_off + eoff
+    if disable:
+        if state == "disabled":
+            return False, f"[Gate S] {FUNC_ASSESSOR}: already disabled"
+        if state == "unknown":
+            raise PatchError(f"[Gate S] {FUNC_ASSESSOR}: unexpected entry bytes "
+                             f"{bytes(data[entry:entry + 8]).hex()} @ {text_va + eoff:#x}")
+        data[entry:entry + 8] = RET_FALSE_ARM64
+        return True, (f"[Gate S] {FUNC_ASSESSOR}: entry {text_va + eoff:#x} -> "
+                      f"mov w0,#0 ; ret (command assessor stays disabled)")
+    if state != "disabled":
+        return False, f"[Gate S] {FUNC_ASSESSOR}: not disabled (nothing to restore)"
+    data[entry:entry + 8] = ASSESSOR_PROLOGUE_ARM64
+    return True, f"[Gate S] {FUNC_ASSESSOR}: restored original prologue @ {text_va + eoff:#x}"
 
 
 # --------------------------------------------------------------------------
@@ -864,7 +930,17 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--in-place", action="store_true")
     ap.add_argument("--locate", action="store_true", help="print target symbols only")
+    ap.add_argument("--disable-assessor", action="store_true",
+                    help="also patch Gate S: config.CommandAssessorEnabled -> return false "
+                         "(stops the background safety monitors from running)")
+    ap.add_argument("--enable-assessor", action="store_true",
+                    help="only restore Gate S (config.CommandAssessorEnabled) to its original prologue; "
+                         "context-window gates are left untouched")
+    ap.add_argument("--assessor-only", action="store_true",
+                    help="with --disable-assessor: skip the context-window gates")
     args = ap.parse_args()
+    if args.enable_assessor and args.disable_assessor:
+        sys.exit("error: --enable-assessor and --disable-assessor are mutually exclusive")
 
     src = os.path.abspath(os.path.expanduser(args.binary))
     if not os.path.exists(src):
@@ -895,6 +971,7 @@ def main():
         FUNC_CHECKPOINT,
         FUNC_EXP_CHECKPOINT,
         FUNC_OVERRIDE,
+        FUNC_ASSESSOR,
         "strings.TrimSpace",
         "os.Getenv",
     )
@@ -904,6 +981,9 @@ def main():
             print(f"[i] symbol : {key} -> {text_va + eoff:#x} (size={sz:#x})")
         else:
             print(f"[i] symbol : {key} -> MISSING")
+
+    print(f"[i] assessor: {assessor_state(data, funcs, text_off)} "
+          f"(config.CommandAssessorEnabled; --disable-assessor / --enable-assessor)")
 
     if args.locate:
         return
@@ -919,6 +999,10 @@ def main():
             patch_gate3a_checkpoint,
             patch_gate3b_exp_checkpoint,
         )
+    if args.enable_assessor:
+        patch_pipeline = ()
+    elif args.disable_assessor and args.assessor_only:
+        patch_pipeline = ()
 
     for patch_fn in patch_pipeline:
         if patch_fn == patch_gate3a_checkpoint:
@@ -927,7 +1011,12 @@ def main():
             changed, msg = patch_fn(data, funcs, text_va, text_off, arch)
         print(("[*] " if changed else "[=] ") + msg)
 
-    if not is_server_only and not args.no_env_fix:
+    if args.disable_assessor or args.enable_assessor:
+        changed, msg = patch_gate_s_assessor(data, funcs, text_va, text_off, arch,
+                                             disable=args.disable_assessor)
+        print(("[*] " if changed else "[=] ") + msg)
+
+    if not is_server_only and not args.no_env_fix and not (args.enable_assessor or args.assessor_only):
         try:
             changed, msg = patch_env(data, funcs, text_va, text_off, arch)
             print(("[*] " if changed else "[=] ") + msg)

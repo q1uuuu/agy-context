@@ -1,7 +1,8 @@
 /**
  * @fileoverview Context Window Unlocker & Preset Manager for Antigravity (agy-context)
  * Bridges agy-patch.py to detect, unlock, version-safely restore, and configure context window presets
- * across macOS, Linux, and Windows.
+ * across macOS, Linux, and Windows. Also toggles the optional "Gate S" patch that keeps the
+ * Jetski command assessor (background safety monitors) disabled.
  * @author q1u
  */
 
@@ -387,8 +388,9 @@ export function resolveTargetBinaries(forceRefresh = false) {
   ];
 
   // Fast static path scan first, avoiding slow PowerShell process inspection when binary exists at standard path
-  for (const p of desktopCandidates) {
+  for (let p of desktopCandidates) {
     if (fs.existsSync(p)) {
+      p = preferRealBinaryOverWrapper(p);
       result.desktop = p;
       break;
     }
@@ -461,11 +463,33 @@ export function resolveTargetBinaries(forceRefresh = false) {
 }
 
 /**
+ * Some users replace bin/language_server with a tiny shell wrapper (e.g. to append hidden
+ * flags) and keep the real binary next to it as language_server.real. Patching the wrapper
+ * is meaningless, so follow it to the real file when that layout is detected.
+ * @param {string} p
+ * @returns {string}
+ */
+function preferRealBinaryOverWrapper(p) {
+  try {
+    if (path.extname(p) === '.real') return p;
+    const fd = fs.openSync(p, 'r');
+    const head = Buffer.alloc(4);
+    fs.readSync(fd, head, 0, 4, 0);
+    fs.closeSync(fd);
+    const isMachO = head.readUInt32BE(0) === 0xfeedfacf || head.readUInt32LE(0) === 0xfeedfacf;
+    if (isMachO || p.endsWith('.exe')) return p;
+    const real = `${p}.real`;
+    if (fs.existsSync(real)) return real;
+  } catch (e) {}
+  return p;
+}
+
+/**
  * Runs agy-patch.py --dry-run and classifies whether the binary is clean official unpatched,
  * patched at the target preset, or patched at a different preset.
  * @param {string} binaryPath
  * @param {number|null} targetLimit
- * @returns {Promise<{output: string, isUnlockedAtPreset: boolean, isOfficialUnpatched: boolean, isPatchedAny: boolean}>}
+ * @returns {Promise<{output: string, isUnlockedAtPreset: boolean, isOfficialUnpatched: boolean, isPatchedAny: boolean, assessorState: string}>}
  */
 async function runPatchDryRun(binaryPath, targetLimit) {
   const py = await resolvePythonAsync();
@@ -479,13 +503,17 @@ async function runPatchDryRun(binaryPath, targetLimit) {
   return new Promise((resolve) => {
     cp.execFile(py, args, { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
       const output = `${stdout || ''}\n${stderr || ''}`.trim();
+      // "[i] assessor: disabled|enabled|missing|unknown" is printed by every agy-patch.py run
+      const assessorMatch = output.match(/\[i\] assessor: (\w+)/);
+      const assessorState = assessorMatch ? assessorMatch[1] : 'unknown';
       const gate3bPatched = output.includes('[=] [Gate 3B]');
       const gate3bUnpatched = output.includes('[*] [Gate 3B]');
       const gate2Patched = output.includes('[=] [Gate 2]');
       const gate2Unpatched = output.includes('[*] [Gate 2]');
 
-      // Clean official unpatched: Gate 3B has not been bypassed (and Gate 2, if present, has not been bypassed)
-      const isOfficialUnpatched = gate3bUnpatched && !gate3bPatched && !gate2Patched;
+      // Clean official unpatched: Gate 3B has not been bypassed (and Gate 2, if present, has not been bypassed),
+      // and the command assessor gate is untouched
+      const isOfficialUnpatched = gate3bUnpatched && !gate3bPatched && !gate2Patched && assessorState !== 'disabled';
       const isPatchedAny = gate3bPatched || gate2Patched;
       const isUnlockedAtPreset = output.includes('all gates already unlocked; nothing to write') ||
         (output.includes('[=]') && !output.includes('[*]') && isPatchedAny);
@@ -494,7 +522,8 @@ async function runPatchDryRun(binaryPath, targetLimit) {
         output,
         isUnlockedAtPreset,
         isOfficialUnpatched,
-        isPatchedAny
+        isPatchedAny,
+        assessorState
       });
     });
   });
@@ -504,7 +533,7 @@ async function runPatchDryRun(binaryPath, targetLimit) {
  * Executes agy-patch.py dry-run to determine whether a binary is unlocked and whether a valid version-matched backup exists.
  * @param {string} binaryPath
  * @param {'desktop'|'cli'} [key='desktop']
- * @returns {Promise<{path: string, exists: boolean, isUnlocked: boolean, isOfficialUnpatched: boolean, details: string, hasBackup: boolean, appVersion: string|null}>}
+ * @returns {Promise<{path: string, exists: boolean, isUnlocked: boolean, isOfficialUnpatched: boolean, details: string, hasBackup: boolean, appVersion: string|null, assessorDisabled: boolean}>}
  */
 export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
   if (!binaryPath || !fs.existsSync(binaryPath)) {
@@ -515,7 +544,8 @@ export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
       isOfficialUnpatched: false,
       details: 'Binary not found',
       hasBackup: false,
-      appVersion: null
+      appVersion: null,
+      assessorDisabled: false
     };
   }
 
@@ -550,7 +580,8 @@ export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
     isOfficialUnpatched: dry.isOfficialUnpatched,
     details: dry.output,
     hasBackup: hasValidBackup,
-    appVersion
+    appVersion,
+    assessorDisabled: dry.assessorState === 'disabled'
   };
   if (cacheSig) {
     unlockInspectCache.set(key, { sig: cacheSig, result });
@@ -880,6 +911,87 @@ export async function restoreOriginal(target = 'all') {
   } catch (err) {
     return { success: false, message: `恢复失败: ${err.message}` };
   }
+}
+
+/**
+ * Toggles Gate S (config.CommandAssessorEnabled -> return false) on the detected binaries.
+ * Disabling keeps the Jetski command assessor from registering, so the background safety
+ * monitors (agy_tool_safety / sir_flash_lite / severe_internal_risks_agy) stop running.
+ * Independent of the context-window gates: toggling it does not touch them, and the
+ * version-bound backup taken by the context unlock also covers "还原备份" for this gate.
+ * @param {boolean} disabled
+ * @param {'desktop'|'cli'|'all'} [target='all']
+ * @returns {Promise<{success: boolean, message: string, output: string}>}
+ */
+export async function setAssessorDisabled(disabled, target = 'all') {
+  const binaries = resolveTargetBinaries(true);
+  const targets = [];
+  if ((target === 'desktop' || target === 'all') && binaries.desktop) {
+    targets.push({ key: 'desktop', name: '桌面端 Language Server', path: binaries.desktop, isDesktop: true });
+  }
+  if ((target === 'cli' || target === 'all') && binaries.cli) {
+    targets.push({ key: 'cli', name: 'agy CLI 终端', path: binaries.cli, isDesktop: false });
+  }
+  if (targets.length === 0) {
+    return { success: false, message: '未找到可操作的目标二进制文件', output: '' };
+  }
+
+  const py = await resolvePythonAsync();
+  const preset = getSavedPreset();
+  const results = [];
+  let allSuccess = true;
+
+  for (const item of targets) {
+    cleanupStaleTempFiles(item.path);
+
+    // Same version-bound backup as the context unlock, so "还原备份" also reverts this gate.
+    const preCheck = await runPatchDryRun(item.path, preset.targetLimit ?? 0);
+    const bakInfo = await ensureVersionSafeBackup(item, preCheck.isOfficialUnpatched);
+
+    const args = disabled
+      ? [AGY_PATCH_PY, '--binary', item.path, '--in-place', '--no-backup', '--disable-assessor', '--assessor-only']
+      : [AGY_PATCH_PY, '--binary', item.path, '--in-place', '--no-backup', '--enable-assessor'];
+    const res = await new Promise((resolve) => {
+      cp.execFile(py, args, { timeout: 30000, windowsHide: true }, (err, stdout, stderr) => {
+        const out = `${stdout || ''}\n${stderr || ''}`.trim();
+        const gateLine = (out.match(/\[(?:\*|=|!)\] \[Gate S\].*/) || [''])[0];
+        if (err && !out.includes('nothing to write')) {
+          resolve({ success: false, name: item.name, output: out, error: err.message });
+        } else {
+          resolve({ success: true, name: item.name, output: gateLine || out });
+        }
+      });
+    });
+
+    // Keep backup-meta in step with the on-disk hash so restoreOriginal's anti-downgrade guard still passes.
+    if (res.success) {
+      const newSha = computeFileSha256(item.path);
+      const metaAll = readBackupMeta();
+      if (newSha && metaAll[item.key]) {
+        metaAll[item.key].patchedSha256 = newSha;
+        metaAll[item.key].patchedAt = new Date().toISOString();
+        writeBackupMeta(metaAll);
+      }
+    }
+
+    cleanupStaleTempFiles(item.path);
+    results.push(res);
+    if (!res.success) allSuccess = false;
+  }
+
+  const outputSummary = results.map(r => `[${r.name}] ${r.success ? (disabled ? '已绕过工具验证' : '已恢复工具验证') : '失败'}\n${r.output}`).join('\n\n');
+  clearUnlockCaches();
+  const restartHint = process.platform === 'darwin'
+    ? '请完全退出并重启 Antigravity 应用（Cmd+Q）以加载新进程。'
+    : '请完全退出并重启 Antigravity 应用（在任务栏/托盘退出后重新打开）以加载新进程。';
+
+  return {
+    success: allSuccess,
+    message: allSuccess
+      ? `${disabled ? '已绕过工具验证' : '工具验证已恢复'}！${restartHint}`
+      : '操作过程中遇到部分异常，请查看详情。',
+    output: outputSummary
+  };
 }
 
 /**

@@ -1733,6 +1733,35 @@ function renderUnlockStatus(d) {
 
   const hasBackup = Boolean(d.desktop?.hasBackup || d.cli?.hasBackup);
   $('sy-restore-btn').disabled = !hasBackup;
+
+  renderAssessorStatus(d);
+}
+
+function renderAssessorStatus(d) {
+  const chk = $('sy-assessor-chk');
+  const badge = $('sy-assessor-badge');
+  if (!chk || !badge) return;
+  const setState = (el, info) => {
+    if (!el) return;
+    const name = el.id === 'sy-assessor-cli' ? 'agy CLI' : '桌面端';
+    if (!info || !info.exists) {
+      el.textContent = `${name} 未找到`;
+      el.className = 'badge badge-secondary';
+      return;
+    }
+    el.textContent = `${name} ${info.assessorDisabled ? '已绕过' : '审查中'}${info.appVersion ? ` · v${info.appVersion}` : ''}`;
+    el.className = `badge ${info.assessorDisabled ? 'badge-ok' : 'badge-warn'}`;
+  };
+  setState($('sy-assessor-desktop'), d.desktop);
+  setState($('sy-assessor-cli'), d.cli);
+
+  const usable = Boolean(d.desktop?.exists || d.cli?.exists);
+  const present = [d.desktop, d.cli].filter(i => i?.exists);
+  const allOff = present.length > 0 && present.every(i => i.assessorDisabled);
+  chk.disabled = !usable;
+  chk.checked = allOff;
+  badge.textContent = !usable ? '不可用' : allOff ? '已绕过' : present.some(i => i.assessorDisabled) ? '部分绕过' : '审查中';
+  badge.className = `badge ${!usable || !present.some(i => i.assessorDisabled) ? 'badge-warn' : allOff ? 'badge-ok' : 'badge-secondary'}`;
 }
 
 async function loadUpdateStatus(force = false) {
@@ -2356,6 +2385,23 @@ function wireEvents() {
       }
     })
   );
+
+  $('sy-assessor-chk').addEventListener('change', async () => {
+    const chk = $('sy-assessor-chk');
+    const disabled = chk.checked;
+    chk.disabled = true;
+    $('sy-log-card').hidden = false;
+    $('sy-log-box').textContent = disabled ? '正在绕过工具验证...' : '正在恢复工具验证...';
+    try {
+      const res = await callTool('app_unlock_action', { action: 'assessor', disabled, target: 'all' });
+      $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
+      showToast(res.message || (res.success ? (disabled ? '已绕过工具验证，重启 Antigravity 后生效' : '工具验证已恢复') : '操作失败'), res.success ? 'ok' : 'error');
+    } catch (err) {
+      $('sy-log-box').textContent = err.message;
+      showToast(`操作异常: ${err.message}`, 'error');
+    }
+    await loadUnlockStatus(true);
+  });
 
   $('sy-restore-btn').addEventListener('click', () =>
     withButtonLoading($('sy-restore-btn'), '还原中...', async () => {
