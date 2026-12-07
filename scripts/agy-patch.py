@@ -75,6 +75,7 @@ FUNC_EXP_CHECKPOINT = "config.applyFeatureProviderCheckpointOverrideConfig"
 FUNC_SELECT_EXP_KEY = "config.selectCheckpointExperimentKey"
 FUNC_OVERRIDE = "store.AutoCompactOverride"
 FUNC_ASSESSOR = "config.CommandAssessorEnabled"
+FUNC_OVERRIDE_SPEC = "store.AutoCompactOverrideSpec"   # agy >= 1.5.25
 
 # Gate S: Go arm64 function prologue "ldr x16,[x28,#0x10] ; cmp sp,x16" -> "mov w0,#0 ; ret"
 ASSESSOR_PROLOGUE_ARM64 = bytes.fromhex("900b40f9ff6330eb")
@@ -720,12 +721,24 @@ def patch_env(data, funcs, text_va, text_off, arch):
 
     hits = [m.start() for m in re.finditer(re.escape(GETENV_STUB_ARM64), body)]
     if len(hits) != 1:
-        # Check if `bl os.Getenv` is already wired inside store.AutoCompactOverride
         getenv_va = text_va + funcs["os.Getenv"][0]
+        # (a) an earlier run of this script wired `bl os.Getenv` directly into store.AutoCompactOverride
         for rel in range(0, len(body) - 4, 4):
             w = struct.unpack_from("<I", body, rel)[0]
             if decode_bl_target(site_va + rel, w) == getenv_va:
                 return False, f"[EnvFix] {FUNC_OVERRIDE}: already patched"
+        # (b) agy >= 1.5.25 reads the env var natively: the folded stub was moved into
+        #     store.AutoCompactOverrideSpec, which calls os.Getenv + strings.TrimSpace itself
+        spec = funcs.get(FUNC_OVERRIDE_SPEC)
+        if spec:
+            spec_va = text_va + spec[0]
+            spec_body = bytes(data[text_off + spec[0]:text_off + spec[0] + (spec[1] or 128)])
+            calls_getenv = any(
+                decode_bl_target(spec_va + rel, struct.unpack_from("<I", spec_body, rel)[0]) == getenv_va
+                for rel in range(0, len(spec_body) - 4, 4))
+            if calls_getenv:
+                return False, (f"[EnvFix] {FUNC_OVERRIDE}: not needed, "
+                               f"{FUNC_OVERRIDE_SPEC} reads {ENV_NAME.decode()} natively")
         raise PatchError(f"{FUNC_OVERRIDE}: expected 1 folded Getenv stub, found {len(hits)}")
 
     site = start + hits[0]
