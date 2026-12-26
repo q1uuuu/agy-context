@@ -9,6 +9,7 @@ export function createOrchDag(ctx) {
   let focusedNodeId = '';
   let selectedEpicId = '';
   let panZoom = { scale: 1, tx: 0, ty: 0 };
+  let lastLayoutBounds = { totalW: 760, totalH: 380 };
   let lastRenderSig = '';
   let wired = false;
   let lastTasks = [];
@@ -120,6 +121,27 @@ export function createOrchDag(ctx) {
     }
   }
 
+  function fitToViewport() {
+    const stage = $('orch-dag-stage');
+    const stageW = stage?.clientWidth || 0;
+    const stageH = stage?.clientHeight || 0;
+    const { totalW, totalH } = lastLayoutBounds;
+    if (stageW > 60 && stageH > 60 && totalW > 0 && totalH > 0) {
+      const pad = 20;
+      const scaleX = (stageW - pad * 2) / totalW;
+      const scaleY = (stageH - pad * 2) / totalH;
+      const nextScale = Math.max(0.45, Math.min(1.15, Math.min(scaleX, scaleY)));
+      panZoom = {
+        scale: nextScale,
+        tx: Math.max(0, (stageW - totalW * nextScale) / 2),
+        ty: Math.max(0, (stageH - totalH * nextScale) / 2)
+      };
+    } else {
+      panZoom = { scale: 1, tx: 0, ty: 0 };
+    }
+    applyTransform();
+  }
+
   function truncateVisual(str, maxWidthUnits = 26) {
     let width = 0;
     let out = '';
@@ -156,8 +178,7 @@ export function createOrchDag(ctx) {
 
     if (fitBtn) {
       fitBtn.addEventListener('click', () => {
-        panZoom = { scale: 1, tx: 0, ty: 0 };
-        applyTransform();
+        fitToViewport();
       });
     }
 
@@ -258,8 +279,13 @@ export function createOrchDag(ctx) {
         epicSel.dataset.sig = sig;
         epicSel.innerHTML = '<option value="">全部任务拓扑</option>' +
           epics.map(e => `<option value="${esc(e.id)}">${esc(e.id)} · ${esc(e.title)}</option>`).join('');
-        epicSel.value = epics.some(e => e.id === selectedEpicId) ? selectedEpicId : '';
       }
+      if (selectedEpicId && !epics.some(e => e.id === selectedEpicId)) {
+        selectedEpicId = '';
+        focusedNodeId = '';
+        panZoom = { scale: 1, tx: 0, ty: 0 };
+      }
+      epicSel.value = selectedEpicId;
     }
 
     const filtered = getFilteredTasks(allTasks);
@@ -320,12 +346,25 @@ export function createOrchDag(ctx) {
     const padX = 32;
     const padY = 28;
 
+    // Barycenter ordering within each layer to minimize dependency edge crossings
+    const rowIndexMap = new Map();
     const positions = new Map();
     let maxRows = 1;
     sortedLayers.forEach((layerIdx, colIdx) => {
       const colTasks = layers.get(layerIdx);
+      if (colIdx > 0 && colTasks.length > 1) {
+        const bary = (t) => {
+          const parentRows = (t.dependsOn || [])
+            .map(d => rowIndexMap.get(d))
+            .filter(v => v !== undefined);
+          if (parentRows.length === 0) return Number.MAX_SAFE_INTEGER;
+          return parentRows.reduce((acc, v) => acc + v, 0) / parentRows.length;
+        };
+        colTasks.sort((a, b) => (bary(a) - bary(b)) || a.id.localeCompare(b.id));
+      }
       maxRows = Math.max(maxRows, colTasks.length);
       colTasks.forEach((t, rowIdx) => {
+        rowIndexMap.set(t.id, rowIdx);
         positions.set(t.id, {
           x: padX + colIdx * (nodeW + gapX),
           y: padY + rowIdx * (nodeH + gapY)
@@ -348,6 +387,7 @@ export function createOrchDag(ctx) {
 
     const totalW = Math.max(760, padX * 2 + sortedLayers.length * nodeW + Math.max(0, sortedLayers.length - 1) * gapX);
     const totalH = Math.max(380, padY * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * gapY);
+    lastLayoutBounds = { totalW, totalH };
     const chain = collectChain(filtered, focusedNodeId);
 
     const edgesHtml = edges.map(edge => {
@@ -413,5 +453,13 @@ export function createOrchDag(ctx) {
     `;
   }
 
-  return { render };
+  function resetWorkspaceState() {
+    selectedEpicId = '';
+    focusedNodeId = '';
+    panZoom = { scale: 1, tx: 0, ty: 0 };
+    lastRenderSig = '';
+    lastTasks = [];
+  }
+
+  return { render, resetWorkspaceState };
 }

@@ -1,7 +1,8 @@
 /**
  * @fileoverview Context Window Unlocker & Preset Manager for Antigravity (agy-context)
  * Bridges agy-patch.py to detect, unlock, version-safely restore, and configure context window presets
- * across macOS, Linux, and Windows.
+ * across macOS, Linux, and Windows. Also toggles the optional "Gate S" patch that keeps the
+ * Jetski command assessor (background safety monitors) disabled.
  * @author q1u
  */
 
@@ -142,6 +143,33 @@ export async function resolvePythonAsync() {
   } finally {
     inFlightPythonPromise = null;
   }
+}
+
+/**
+ * Classifies the code signature of a macOS binary.
+ * Official Antigravity / agy builds carry a Google TeamIdentifier; any file we rewrote is
+ * re-signed ad-hoc (`codesign --sign -`), which shows up as `Signature=adhoc` /
+ * `TeamIdentifier=not set`. Restoring the original prologue bytes alone (e.g. toggling
+ * Gate S off) therefore does NOT bring the vendor signature back.
+ * @param {string} filePath
+ * @returns {'official'|'adhoc'|'unsigned'|'unknown'}
+ */
+export function classifySignature(filePath) {
+  if (process.platform !== 'darwin' || !filePath || !fs.existsSync(filePath)) return 'unknown';
+  const res = cp.spawnSync('codesign', ['-dv', filePath], {
+    encoding: 'utf8',
+    timeout: 8000,
+    windowsHide: true
+  });
+  if (res.error) return 'unknown';
+  const out = `${res.stdout || ''}${res.stderr || ''}`;
+  if (res.status !== 0) {
+    if (/not signed at all/i.test(out)) return 'unsigned';
+    return 'unknown';
+  }
+  if (/Signature=adhoc/i.test(out) || /TeamIdentifier=not set/i.test(out)) return 'adhoc';
+  if (/TeamIdentifier=\S+/.test(out)) return 'official';
+  return 'unknown';
 }
 
 /**
@@ -387,8 +415,9 @@ export function resolveTargetBinaries(forceRefresh = false) {
   ];
 
   // Fast static path scan first, avoiding slow PowerShell process inspection when binary exists at standard path
-  for (const p of desktopCandidates) {
+  for (let p of desktopCandidates) {
     if (fs.existsSync(p)) {
+      p = preferRealBinaryOverWrapper(p);
       result.desktop = p;
       break;
     }
@@ -461,50 +490,172 @@ export function resolveTargetBinaries(forceRefresh = false) {
 }
 
 /**
- * Runs agy-patch.py --dry-run and classifies whether the binary is clean official unpatched,
- * patched at the target preset, or patched at a different preset.
- * @param {string} binaryPath
- * @param {number|null} targetLimit
- * @returns {Promise<{output: string, isUnlockedAtPreset: boolean, isOfficialUnpatched: boolean, isPatchedAny: boolean}>}
+ * Some users replace bin/language_server with a tiny shell wrapper (e.g. to append hidden
+ * flags) and keep the real binary next to it as language_server.real. Patching the wrapper
+ * is meaningless, so follow it to the real file when that layout is detected.
+ * @param {string} p
+ * @returns {string}
  */
-async function runPatchDryRun(binaryPath, targetLimit) {
-  const py = await resolvePythonAsync();
-  const args = [AGY_PATCH_PY, '--binary', binaryPath, '--dry-run'];
-  if (targetLimit && targetLimit > 0) {
-    args.push('--limit', String(targetLimit));
-  } else {
-    args.push('--limit', '0');
+function preferRealBinaryOverWrapper(p) {
+  try {
+    if (path.extname(p) === '.real') return p;
+    const fd = fs.openSync(p, 'r');
+    const head = Buffer.alloc(4);
+    const n = fs.readSync(fd, head, 0, 4, 0);
+    fs.closeSync(fd);
+    if (n < 4) return p;
+    const magicBE = head.readUInt32BE(0);
+    const magicLE = head.readUInt32LE(0);
+    const isNativeBinary =
+      magicBE === 0x7f454c46 || // ELF
+      magicBE === 0xfeedface || magicLE === 0xfeedface || // Mach-O 32
+      magicBE === 0xfeedfacf || magicLE === 0xfeedfacf || // Mach-O 64
+      magicBE === 0xcafebabe || magicLE === 0xcafebabe;   // Mach-O Fat
+    if (isNativeBinary || p.endsWith('.exe')) return p;
+    const real = `${p}.real`;
+    if (fs.existsSync(real)) return real;
+  } catch (e) {}
+  return p;
+}
+
+/**
+ * Formats a concise human-readable diagnostic summary from a --probe report.
+ * @param {{ok?: boolean, arch?: string|null, layout?: string|null, gates?: Record<string, any>, error?: string}} probe
+ * @returns {string}
+ */
+function formatProbeDetails(probe) {
+  if (!probe) return '';
+  if (probe.ok === false) return probe.error || '点位探测失败';
+  const lines = [];
+  if (probe.arch || probe.layout) {
+    lines.push(`[i] arch=${probe.arch || 'unknown'} layout=${probe.layout || 'unknown'}`);
+  }
+  for (const [id, g] of Object.entries(probe.gates || {})) {
+    if (!g) continue;
+    lines.push(`[${g.status || 'unknown'}] ${id}: ${g.detail || g.label || ''}`.trim());
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Runs agy-patch.py --probe and returns the per-gate patch-site report.
+ * UI options are driven by which sites actually exist / are applied, never by the app version.
+ * @param {string} binaryPath
+ * @returns {Promise<{ok: boolean, arch: string|null, layout: string|null, gates: Record<string, any>, error?: string}>}
+ */
+async function probeBinaryGates(binaryPath) {
+  try {
+    const py = await resolvePythonAsync();
+    const out = await new Promise((resolve, reject) => {
+      cp.execFile(
+        py,
+        [AGY_PATCH_PY, '--binary', binaryPath, '--probe'],
+        { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024 },
+        (err, stdout, stderr) => {
+          if (err) return reject(new Error(`${err.message}${stderr ? `: ${String(stderr).trim()}` : ''}`));
+          resolve(String(stdout || '').trim());
+        }
+      );
+    });
+    const line = out.split(/\r?\n/).reverse().find((l) => l.trim().startsWith('{'));
+    const report = JSON.parse(line || '{}');
+    return { ok: true, arch: report.arch || null, layout: report.layout || null, gates: report.gates || {} };
+  } catch (err) {
+    return { ok: false, arch: null, layout: null, gates: {}, error: err.message };
+  }
+}
+
+/**
+ * Turns the patch-site report into per-option availability for the UI.
+ * @param {{ok?: boolean, layout?: string|null, gates?: Record<string, any>, error?: string}} probe
+ * @param {{ hasBackup?: boolean }} [ctx]
+ */
+export function buildGateCapabilities(probe, { hasBackup = false } = {}) {
+  const gates = (probe && probe.gates) || {};
+  const statusOf = (id) => (gates[id] && gates[id].status) || 'missing';
+  const usable = (s) => s === 'available' || s === 'patched';
+  const mk = (available, reason) => ({ available: Boolean(available), reason: available ? '' : (reason || '') });
+
+  const gate1 = statusOf('gate1');
+  const gate2 = statusOf('gate2');
+  const gate3a = statusOf('gate3a');
+  const gate3b = statusOf('gate3b');
+  const gateS = statusOf('gateS');
+  const envfix = statusOf('envfix');
+
+  const probeFailed = Boolean(probe && probe.ok === false);
+  const probeErr = probeFailed ? (probe.error || '点位探测失败') : '';
+  const contextUnlockUsable = usable(gate3a) || usable(gate3b);
+  const presetUsable = usable(gate3a);
+  const assessorUsable = usable(gateS);
+
+  const options = {
+    preset256k: mk(true, ''),
+    preset512k: mk(presetUsable, probeErr || '点位报告：没有可写入上下文上限的点位（Gate 3A 缺失）'),
+    preset900k: mk(presetUsable, probeErr || '点位报告：没有可写入上下文上限的点位（Gate 3A 缺失）'),
+    unlock: mk(contextUnlockUsable, probeErr || '点位报告：没有可用的上下文门点位（Gate 3A / 3B 都不存在或不受支持）'),
+    assessor: mk(assessorUsable, probeErr || '点位报告：没有可用的审查链点位（Gate S 缺失）'),
+    restore: mk(Boolean(hasBackup), '没有与当前版本绑定的官方原版备份')
+  };
+
+  const notes = [];
+  if (gate1 === 'not_present' || gate2 === 'not_present') {
+    notes.push('无 Gate 1/2 点位（窗口档位机制已移除）');
+  }
+  if (gate2 === 'not_present') {
+    notes.push('自动压缩上限用 AGY_CLI_AUTO_COMPACT_OVERRIDE 覆盖（900000 / 900K / 90%）');
+  }
+  if (envfix === 'native') {
+    notes.push('ENV 原生读取，无需补丁');
   }
 
-  return new Promise((resolve) => {
-    cp.execFile(py, args, { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
-      const output = `${stdout || ''}\n${stderr || ''}`.trim();
-      const gate3bPatched = output.includes('[=] [Gate 3B]');
-      const gate3bUnpatched = output.includes('[*] [Gate 3B]');
-      const gate2Patched = output.includes('[=] [Gate 2]');
-      const gate2Unpatched = output.includes('[*] [Gate 2]');
+  return {
+    ok: !probeFailed,
+    layout: (probe && probe.layout) || null,
+    gates,
+    options,
+    notes
+  };
+}
 
-      // Clean official unpatched: Gate 3B has not been bypassed (and Gate 2, if present, has not been bypassed)
-      const isOfficialUnpatched = gate3bUnpatched && !gate3bPatched && !gate2Patched;
-      const isPatchedAny = gate3bPatched || gate2Patched;
-      const isUnlockedAtPreset = output.includes('all gates already unlocked; nothing to write') ||
-        (output.includes('[=]') && !output.includes('[*]') && isPatchedAny);
+/**
+ * Derives "is a patch applied / is the binary pristine" purely from the gate-site probe report.
+ * @param {{ok?: boolean, gates?: Record<string, any>}} probe
+ * @param {number|null} [presetLimit]
+ */
+export function classifyGates(probe, presetLimit = null) {
+  const gates = (probe && probe.gates) || {};
+  const st = (id) => (gates[id] && gates[id].status) || 'missing';
+  const isPatched = (id) => st(id) === 'patched';
+  const probeOk = !(probe && probe.ok === false);
 
-      resolve({
-        output,
-        isUnlockedAtPreset,
-        isOfficialUnpatched,
-        isPatchedAny
-      });
-    });
-  });
+  const contextIds = ['gate1', 'gate2', 'gate3a', 'gate3b'];
+  const applicable = contextIds.filter((id) => ['available', 'patched'].includes(st(id)));
+  const contextPatchedAny = contextIds.some(isPatched);
+  const allContextPatched = applicable.length > 0 && applicable.every(isPatched);
+
+  const gate3aLimit = gates.gate3a && typeof gates.gate3a.limit === 'number' ? gates.gate3a.limit : null;
+  const limitMatches = gate3aLimit === null || gate3aLimit === 0 || !presetLimit || gate3aLimit === presetLimit;
+
+  const anyPatched = ['gate1', 'gate2', 'gate3a', 'gate3b', 'gateS', 'envfix'].some(isPatched);
+  const isOfficialUnpatched = probeOk && !anyPatched && applicable.length > 0;
+
+  return {
+    probeOk,
+    gate3aLimit,
+    contextPatchedAny,
+    allContextPatched,
+    isPatchedAny: anyPatched,
+    isOfficialUnpatched,
+    isUnlockedAtPreset: allContextPatched && limitMatches,
+    assessorDisabled: isPatched('gateS')
+  };
 }
 
 /**
  * Executes agy-patch.py dry-run to determine whether a binary is unlocked and whether a valid version-matched backup exists.
  * @param {string} binaryPath
  * @param {'desktop'|'cli'} [key='desktop']
- * @returns {Promise<{path: string, exists: boolean, isUnlocked: boolean, isOfficialUnpatched: boolean, details: string, hasBackup: boolean, appVersion: string|null}>}
  */
 export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
   if (!binaryPath || !fs.existsSync(binaryPath)) {
@@ -515,7 +666,11 @@ export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
       isOfficialUnpatched: false,
       details: 'Binary not found',
       hasBackup: false,
-      appVersion: null
+      appVersion: null,
+      assessorDisabled: false,
+      layout: null,
+      gates: {},
+      capabilities: buildGateCapabilities({ ok: false, gates: {}, error: 'Binary not found' }, { hasBackup: false })
     };
   }
 
@@ -530,9 +685,9 @@ export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
     return cached.result;
   }
 
-  const [dry, appVersion] = await Promise.all([
-    runPatchDryRun(binaryPath, limitArg),
-    detectAppVersionAsync(binaryPath, key === 'desktop')
+  const [appVersion, probe] = await Promise.all([
+    detectAppVersionAsync(binaryPath, key === 'desktop'),
+    probeBinaryGates(binaryPath)
   ]);
 
   // Check if a valid version-bound backup exists for this binary
@@ -543,14 +698,21 @@ export async function inspectBinaryUnlock(binaryPath, key = 'desktop') {
     }
   }
 
+  const gateVerdict = classifyGates(probe, limitArg);
+
   const result = {
     path: binaryPath,
     exists: true,
-    isUnlocked: dry.isUnlockedAtPreset,
-    isOfficialUnpatched: dry.isOfficialUnpatched,
-    details: dry.output,
+    isUnlocked: gateVerdict.isUnlockedAtPreset,
+    isOfficialUnpatched: gateVerdict.isOfficialUnpatched,
+    details: formatProbeDetails(probe),
     hasBackup: hasValidBackup,
-    appVersion
+    appVersion,
+    assessorDisabled: gateVerdict.assessorDisabled,
+    layout: probe.layout || null,
+    gates: probe.gates || {},
+    verdict: gateVerdict,
+    capabilities: buildGateCapabilities(probe, { hasBackup: hasValidBackup })
   };
   if (cacheSig) {
     unlockInspectCache.set(key, { sig: cacheSig, result });
@@ -578,7 +740,8 @@ export async function getOverallUnlockStatus({ forceRefresh = false } = {}) {
     desktop: desktopStatus,
     cli: cliStatus,
     activePreset: preset.preset,
-    targetLimit: preset.targetLimit
+    targetLimit: preset.targetLimit,
+    config: getConfigReport()
   };
 }
 
@@ -644,6 +807,20 @@ async function ensureVersionSafeBackup(item, isOfficialUnpatched) {
     (appVersion && existing.appVersion && existing.appVersion !== appVersion);
 
   if (needsRefresh && currentSha) {
+    const backupExists = existing?.backupPath && fs.existsSync(existing.backupPath);
+    const currentSig = classifySignature(item.path);
+    const backupSig = backupExists ? classifySignature(existing.backupPath) : 'unknown';
+    // Never clobber a clean vendor-signed backup with an ad-hoc re-signed binary.
+    // Closing Gate S puts the original bytes back but leaves the file ad-hoc signed, so
+    // `origSha256 !== currentSha` alone used to overwrite the official backup for good.
+    if (backupExists && backupSig === 'official' && currentSig !== 'official') {
+      return {
+        refreshed: false,
+        appVersion: existing?.appVersion || appVersion,
+        origSha256: existing?.origSha256 || null,
+        keptOfficialBackup: true
+      };
+    }
     if (!fs.existsSync(BACKUPS_DIR)) {
       fs.mkdirSync(BACKUPS_DIR, { recursive: true });
     }
@@ -677,7 +854,34 @@ async function ensureVersionSafeBackup(item, isOfficialUnpatched) {
  * @param {'desktop'|'cli'|'all'} [target='all']
  * @returns {Promise<{success: boolean, message: string, output: string}>}
  */
-export async function applyUnlock(target = 'all') {
+export async function applyUnlock(target = 'all', options = {}) {
+  const opts = options || {};
+  const contextUnlock = opts.contextUnlock !== false;
+  const wantAssessor = Boolean(opts.assessor);
+  const preset = (opts.preset && Object.prototype.hasOwnProperty.call(PRESET_LIMITS, opts.preset))
+    ? { preset: opts.preset, targetLimit: PRESET_LIMITS[opts.preset] }
+    : getSavedPreset();
+
+  if (!contextUnlock && !wantAssessor) {
+    return { success: false, message: '没有选中任何选项（上下文解锁 / 绕过工具验证）', output: '' };
+  }
+  // 256K is the official default: restore context-window gates first, then re-apply Gate S if requested
+  if (contextUnlock && preset.preset === '256k') {
+    const restoreRes = await restoreOriginal(target);
+    if (!wantAssessor || !restoreRes.success) {
+      return restoreRes;
+    }
+    const assessorRes = await setAssessorDisabled(true, target);
+    const combinedOutput = [restoreRes.message, assessorRes.output].filter(Boolean).join('\n\n');
+    return {
+      success: assessorRes.success,
+      message: assessorRes.success
+        ? `已恢复官方默认 256K 窗口并保持绕过工具验证。${assessorRes.message}`
+        : `已恢复 256K 窗口，但重新应用绕过工具验证失败：${assessorRes.message}`,
+      output: combinedOutput
+    };
+  }
+
   const binaries = resolveTargetBinaries(true);
   const targets = [];
   if ((target === 'desktop' || target === 'all') && binaries.desktop) {
@@ -694,19 +898,22 @@ export async function applyUnlock(target = 'all') {
   const results = [];
   let allSuccess = true;
   const py = await resolvePythonAsync();
-  const preset = getSavedPreset();
 
   for (const item of targets) {
     cleanupStaleTempFiles(item.path);
 
     // 1. Check whether target is clean official unpatched; if so, create/refresh version-bound backup
-    const preCheck = await runPatchDryRun(item.path, preset.targetLimit ?? 0);
-    const bakInfo = await ensureVersionSafeBackup(item, preCheck.isOfficialUnpatched);
+    const preVerdict = classifyGates(await probeBinaryGates(item.path), preset.targetLimit ?? null);
+    const bakInfo = await ensureVersionSafeBackup(item, preVerdict.isOfficialUnpatched);
 
     // 2. Patch binary in-place (skip legacy .bak next to binary; backups live cleanly in BACKUPS_DIR)
     const res = await new Promise((resolve) => {
       const args = [AGY_PATCH_PY, '--binary', item.path, '--in-place', '--no-backup'];
-      args.push('--limit', String(preset.targetLimit || 512000));
+      if (contextUnlock) args.push('--limit', String(preset.targetLimit || 512000));
+      if (wantAssessor) {
+        args.push('--disable-assessor');
+        if (!contextUnlock) args.push('--assessor-only');
+      }
 
       cp.execFile(py, args, { timeout: 30000, windowsHide: true }, (err, stdout, stderr) => {
         const out = `${stdout || ''}\n${stderr || ''}`.trim();
@@ -784,13 +991,21 @@ export async function restoreOriginal(target = 'all') {
 
       const currentVersion = await detectAppVersionAsync(item.path, item.isDesktop);
       const currentSha = computeFileSha256(item.path);
-      const dry = await runPatchDryRun(item.path, 0);
+      const verdict = classifyGates(await probeBinaryGates(item.path), null);
 
       // Guard 1: Already official unpatched binary -> NEVER overwrite with any backup!
-      if (dry.isOfficialUnpatched) {
-        messages.push(`${item.name} 当前已是官方原版${currentVersion ? ` (v${currentVersion})` : ''}，无需还原`);
-        anyAlreadyOfficial = true;
-        continue;
+      // Exception: if the bytes are back to the original prologue but the file is ad-hoc
+      // re-signed (Gate S toggled off), the vendor signature is gone: fall through so the
+      // official-signed backup can be put back.
+      if (verdict.isOfficialUnpatched) {
+        const sig = classifySignature(item.path);
+        const metaForGuard = metaAll[item.key];
+        const hasBackup = !!(metaForGuard && metaForGuard.backupPath && fs.existsSync(metaForGuard.backupPath));
+        if (sig !== 'adhoc' || !hasBackup) {
+          messages.push(`${item.name} 当前已是官方原版${currentVersion ? ` (v${currentVersion})` : ''}，无需还原`);
+          anyAlreadyOfficial = true;
+          continue;
+        }
       }
 
       const meta = metaAll[item.key];
@@ -833,16 +1048,16 @@ export async function restoreOriginal(target = 'all') {
           // Preserve genuine official Apple/Google signature if valid; only ad-hoc resign if verification fails
           let sigValid = false;
           try {
-            cp.execSync(`codesign --verify --strict "${tmpFile}"`, { stdio: 'ignore' });
+            cp.execFileSync('codesign', ['--verify', '--strict', tmpFile], { stdio: 'ignore' });
             sigValid = true;
           } catch (e) {}
 
           if (!sigValid) {
             try {
-              cp.execSync(`codesign --force --sign - --options runtime --identifier ${item.codesignId} "${tmpFile}"`, { stdio: 'ignore' });
+              cp.execFileSync('codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', item.codesignId, tmpFile], { stdio: 'ignore' });
             } catch (e) {
               try {
-                cp.execSync(`codesign --force --sign - "${tmpFile}"`, { stdio: 'ignore' });
+                cp.execFileSync('codesign', ['--force', '--sign', '-', tmpFile], { stdio: 'ignore' });
               } catch (e2) {}
             }
           }
@@ -880,6 +1095,266 @@ export async function restoreOriginal(target = 'all') {
   } catch (err) {
     return { success: false, message: `恢复失败: ${err.message}` };
   }
+}
+
+/**
+ * Toggles Gate S (config.CommandAssessorEnabled -> return false) on the detected binaries.
+ * Disabling keeps the Jetski command assessor from registering, so the background safety
+ * monitors (agy_tool_safety / sir_flash_lite / severe_internal_risks_agy) stop running.
+ * Independent of the context-window gates: toggling it does not touch them, and the
+ * version-bound backup taken by the context unlock also covers "还原备份" for this gate.
+ * @param {boolean} disabled
+ * @param {'desktop'|'cli'|'all'} [target='all']
+ * @returns {Promise<{success: boolean, message: string, output: string}>}
+ */
+export async function setAssessorDisabled(disabled, target = 'all') {
+  const binaries = resolveTargetBinaries(true);
+  const targets = [];
+  if ((target === 'desktop' || target === 'all') && binaries.desktop) {
+    targets.push({ key: 'desktop', name: '桌面端 Language Server', path: binaries.desktop, isDesktop: true });
+  }
+  if ((target === 'cli' || target === 'all') && binaries.cli) {
+    targets.push({ key: 'cli', name: 'agy CLI 终端', path: binaries.cli, isDesktop: false });
+  }
+  if (targets.length === 0) {
+    return { success: false, message: '未找到可操作的目标二进制文件', output: '' };
+  }
+
+  const py = await resolvePythonAsync();
+  const preset = getSavedPreset();
+  const results = [];
+  let allSuccess = true;
+
+  for (const item of targets) {
+    cleanupStaleTempFiles(item.path);
+
+    // Same version-bound backup as the context unlock, so "还原备份" also reverts this gate.
+    const preVerdict = classifyGates(await probeBinaryGates(item.path), preset.targetLimit ?? null);
+    const bakInfo = await ensureVersionSafeBackup(item, preVerdict.isOfficialUnpatched);
+
+    const args = disabled
+      ? [AGY_PATCH_PY, '--binary', item.path, '--in-place', '--no-backup', '--disable-assessor', '--assessor-only']
+      : [AGY_PATCH_PY, '--binary', item.path, '--in-place', '--no-backup', '--enable-assessor'];
+    const res = await new Promise((resolve) => {
+      cp.execFile(py, args, { timeout: 30000, windowsHide: true }, (err, stdout, stderr) => {
+        const out = `${stdout || ''}\n${stderr || ''}`.trim();
+        const gateLine = (out.match(/\[(?:\*|=|!)\] \[Gate S\].*/) || [''])[0];
+        if (err && !out.includes('nothing to write')) {
+          resolve({ success: false, name: item.name, output: out, error: err.message });
+        } else {
+          resolve({ success: true, name: item.name, output: gateLine || out });
+        }
+      });
+    });
+
+    // Keep backup-meta in step with the on-disk hash so restoreOriginal's anti-downgrade guard still passes.
+    if (res.success) {
+      const newSha = computeFileSha256(item.path);
+      const metaAll = readBackupMeta();
+      if (newSha && metaAll[item.key]) {
+        metaAll[item.key].patchedSha256 = newSha;
+        metaAll[item.key].patchedAt = new Date().toISOString();
+        writeBackupMeta(metaAll);
+      }
+
+      // Turning Gate S back on restores the original prologue bytes, but our rewrite leaves
+      // the binary ad-hoc re-signed. When nothing else is patched, put the vendor-signed
+      // backup back so the file keeps its official signature (and a later unlock cannot
+      // mistake the ad-hoc copy for a new official build).
+      if (!disabled) {
+        const afterVerdict = classifyGates(await probeBinaryGates(item.path), preset.targetLimit ?? null);
+        if (afterVerdict.isOfficialUnpatched) {
+          const meta = metaAll[item.key];
+          if (meta && meta.backupPath && fs.existsSync(meta.backupPath)) {
+            const backupSha = computeFileSha256(meta.backupPath);
+            if (!meta.origSha256 || backupSha === meta.origSha256) {
+              const tmpFile = `${item.path}.restore.tmp.${process.pid}`;
+              try {
+                fs.copyFileSync(meta.backupPath, tmpFile);
+                if (process.platform !== 'win32') fs.chmodSync(tmpFile, 0o755);
+                safeReplaceBinary(tmpFile, item.path);
+                const metaNow = readBackupMeta();
+                if (metaNow[item.key]) {
+                  metaNow[item.key].patchedSha256 = null;
+                  metaNow[item.key].restoredAt = new Date().toISOString();
+                  writeBackupMeta(metaNow);
+                }
+              } finally {
+                if (fs.existsSync(tmpFile)) {
+                  try { fs.unlinkSync(tmpFile); } catch {}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    cleanupStaleTempFiles(item.path);
+    results.push(res);
+    if (!res.success) allSuccess = false;
+  }
+
+  const outputSummary = results.map(r => `[${r.name}] ${r.success ? (disabled ? '已绕过工具验证' : '已恢复工具验证') : '失败'}\n${r.output}`).join('\n\n');
+  clearUnlockCaches();
+  const restartHint = process.platform === 'darwin'
+    ? '请完全退出并重启 Antigravity 应用（Cmd+Q）以加载新进程。'
+    : '请完全退出并重启 Antigravity 应用（在任务栏/托盘退出后重新打开）以加载新进程。';
+
+  return {
+    success: allSuccess,
+    message: allSuccess
+      ? `${disabled ? '已绕过工具验证' : '工具验证已恢复'}！${restartHint}`
+      : '操作过程中遇到部分异常，请查看详情。',
+    output: outputSummary
+  };
+}
+
+const CLI_SETTINGS_FILE = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+const ENV_OVERRIDE_VAR = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
+const ENV_BLOCK_START = '# >>> agy-context: AGY_CLI_AUTO_COMPACT_OVERRIDE >>>';
+const ENV_BLOCK_END = '# <<< agy-context: AGY_CLI_AUTO_COMPACT_OVERRIDE <<<';
+
+function readJsonSafe(filePath) {
+  try {
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    }
+  } catch (e) {}
+  return null;
+}
+
+/** Shell rc file that a new terminal sources, per platform. */
+export function getShellRcPath() {
+  if (process.platform === 'darwin') return path.join(os.homedir(), '.zshrc');
+  if (process.platform === 'linux') return path.join(os.homedir(), '.bashrc');
+  return null;
+}
+
+/** Reads the managed AGY_CLI_AUTO_COMPACT_OVERRIDE value written into the shell rc. */
+export function readManagedOverride(rcPath = getShellRcPath()) {
+  if (!rcPath || !fs.existsSync(rcPath)) return null;
+  try {
+    const text = fs.readFileSync(rcPath, 'utf8');
+    const startIdx = text.indexOf(ENV_BLOCK_START);
+    const endIdx = text.indexOf(ENV_BLOCK_END);
+    if (startIdx < 0 || endIdx < startIdx) return null;
+    const block = text.slice(startIdx, endIdx + ENV_BLOCK_END.length);
+    const m = block.match(/export\s+AGY_CLI_AUTO_COMPACT_OVERRIDE=["']?([^"'\s]+)["']?/);
+    return m ? m[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Validates an AGY_CLI_AUTO_COMPACT_OVERRIDE value (integer, 900K, 1M or 90%). */
+export function isValidAutoCompactOverride(value) {
+  return /^\d+$/.test(value) || /^\d+%$/.test(value) || /^\d+[KkMm]$/.test(value);
+}
+
+const SENSITIVE_KEY_RE = /(token|secret|password|passwd|api[-_]?key|auth|credential|cookie|private[-_]?key|session[-_]?id|access[-_]?key)/i;
+
+/** Recursively redacts sensitive fields before exposing local config snapshots to UI/MCP. */
+export function redactSensitiveConfig(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveConfig(item));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (SENSITIVE_KEY_RE.test(k) && v !== null && v !== undefined && v !== '') {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactSensitiveConfig(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Snapshot of the current config files and env override (shown in the dashboard). */
+export function getConfigReport() {
+  const rcPath = getShellRcPath();
+  const envValue = process.env[ENV_OVERRIDE_VAR] || null;
+  const rcValue = readManagedOverride(rcPath);
+  return {
+    cliSettings: {
+      path: CLI_SETTINGS_FILE,
+      exists: fs.existsSync(CLI_SETTINGS_FILE),
+      config: redactSensitiveConfig(readJsonSafe(CLI_SETTINGS_FILE))
+    },
+    pluginSettings: {
+      path: CONFIG_FILE,
+      exists: fs.existsSync(CONFIG_FILE),
+      config: redactSensitiveConfig(readJsonSafe(CONFIG_FILE))
+    },
+    shellRc: rcPath
+      ? { path: rcPath, exists: fs.existsSync(rcPath), override: rcValue }
+      : null,
+    env: {
+      name: ENV_OVERRIDE_VAR,
+      value: envValue,
+      configured: rcValue || null,
+      effective: envValue || rcValue || null
+    }
+  };
+}
+
+/**
+ * Writes (or removes, when value is null/empty) the managed AGY_CLI_AUTO_COMPACT_OVERRIDE
+ * export block in the user's shell rc. New terminals pick it up; the CLI reads it natively.
+ */
+export function setAutoCompactOverride(value) {
+  const rcPath = getShellRcPath();
+  if (!rcPath) {
+    return { success: false, message: '当前平台不支持写入 shell 配置（仅 macOS ~/.zshrc / Linux ~/.bashrc）' };
+  }
+  const clean = value == null ? '' : String(value).trim();
+  if (clean && !isValidAutoCompactOverride(clean)) {
+    return { success: false, message: `不合法的覆盖值：${clean}（支持 900000、900K、1M、90%）` };
+  }
+  let text = '';
+  try {
+    if (fs.existsSync(rcPath)) text = fs.readFileSync(rcPath, 'utf8');
+  } catch (e) {
+    return { success: false, message: `读取 ${rcPath} 失败：${e.message}` };
+  }
+
+  // Drop any existing managed block (from ENV_BLOCK_START to ENV_BLOCK_END inclusive),
+  // together with the blank separator line that precedes it.
+  const startIdx = text.indexOf(ENV_BLOCK_START);
+  const endIdx = text.indexOf(ENV_BLOCK_END);
+  if (startIdx >= 0 && endIdx >= startIdx) {
+    let from = startIdx;
+    let to = endIdx + ENV_BLOCK_END.length;
+    if (text[to] === '\n') to += 1;
+    if (from >= 2 && text[from - 1] === '\n' && text[from - 2] === '\n') from -= 1;
+    text = text.slice(0, from) + text.slice(to);
+  }
+
+  if (clean) {
+    if (text.length > 0) {
+      if (!text.endsWith('\n')) text += '\n';
+      if (!text.endsWith('\n\n')) text += '\n';
+    }
+    text += `${ENV_BLOCK_START}\nexport ${ENV_OVERRIDE_VAR}=${clean}\n${ENV_BLOCK_END}\n`;
+  }
+
+  try {
+    fs.writeFileSync(rcPath, text, 'utf8');
+  } catch (e) {
+    return { success: false, message: `写入 ${rcPath} 失败：${e.message}` };
+  }
+
+  return {
+    success: true,
+    path: rcPath,
+    value: clean || null,
+    message: clean
+      ? `已写入 ${rcPath}：${ENV_OVERRIDE_VAR}=${clean}（新开终端后生效）`
+      : `已从 ${rcPath} 移除 ${ENV_OVERRIDE_VAR}`
+  };
 }
 
 /**

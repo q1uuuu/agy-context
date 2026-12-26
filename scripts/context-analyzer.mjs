@@ -26,6 +26,8 @@ try {
 export const MODEL_LIMITS = {
   'gemini-4-neon': 256000,
   'gemini-4-carbon': 256000,
+  'gemini-helium': 256000,
+  'gemini-4-helium': 256000,
   'gemini-4-hydrogen': 256000,
   'gemini-4-argon': 256000,
   'gemini-3.8-flash': 256000,
@@ -176,9 +178,9 @@ function deleteDbParseCacheEntry(dbPath) {
   return false;
 }
 
-// OpenRouter real-time API pricing rates ($ per 1M tokens, synced 2026-11-19)
+// OpenRouter real-time API pricing rates ($ per 1M tokens, synced 2026-12-21)
 // Configured for active & recent Antigravity models:
-// - Gemini 4 family: Neon (new 2026-11-18), Carbon, Argon, Hydrogen (+ Orchestrator labels)
+// - Gemini 4 family: Neon (new 2026-11-18), Carbon, Argon, Helium, Hydrogen (+ Orchestrator labels)
 // - Gemini 3.x family: 3.8 Flash, 3.7 Flash, 3.6 Flash, 3.1 Pro, Nano Banana 2 / 2.1
 // - Partner models: Claude Sonnet/Opus 5.5, Claude Sonnet/Opus 4.6, GPT-OSS 120B
 export const DEFAULT_MODEL_PRICING = {
@@ -219,19 +221,27 @@ export const DEFAULT_MODEL_PRICING = {
   'google/gemini-3.1-flash-image': { input: 0.50, output: 3.00, cached: 0 },
 
   // 2. Gemini 4 Argon series (OpenRouter google/gemini-4-argon)
-  'gemini-4-argon': { input: 2.00, output: 10.00, cached: 0.10 },
-  'gemini 4 argon': { input: 2.00, output: 10.00, cached: 0.10 },
-  'google/gemini-4-argon': { input: 2.00, output: 10.00, cached: 0.10 },
+  'gemini-4-argon': { input: 4.00, output: 20.00, cached: 0.20 },
+  'gemini 4 argon': { input: 4.00, output: 20.00, cached: 0.20 },
+  'google/gemini-4-argon': { input: 4.00, output: 20.00, cached: 0.20 },
 
   // 3. Gemini 4 Carbon series (OpenRouter google/gemini-4-carbon)
-  'gemini-4-carbon': { input: 2.00, output: 10.00, cached: 0.10 },
-  'gemini 4 carbon': { input: 2.00, output: 10.00, cached: 0.10 },
-  'google/gemini-4-carbon': { input: 2.00, output: 10.00, cached: 0.10 },
+  'gemini-4-carbon': { input: 4.00, output: 20.00, cached: 0.20 },
+  'gemini 4 carbon': { input: 4.00, output: 20.00, cached: 0.20 },
+  'google/gemini-4-carbon': { input: 4.00, output: 20.00, cached: 0.20 },
 
   // 4. Gemini 4 Hydrogen series (OpenRouter google/gemini-4-hydrogen)
   'gemini-4-hydrogen': { input: 1.50, output: 7.50, cached: 0.075 },
   'gemini 4 hydrogen': { input: 1.50, output: 7.50, cached: 0.075 },
   'google/gemini-4-hydrogen': { input: 1.50, output: 7.50, cached: 0.075 },
+
+  // 4b. Gemini Helium series (OpenRouter google/gemini-helium)
+  'gemini-helium': { input: 1.50, output: 7.50, cached: 0.075 },
+  'gemini helium': { input: 1.50, output: 7.50, cached: 0.075 },
+  'gemini-4-helium': { input: 1.50, output: 7.50, cached: 0.075 },
+  'gemini 4 helium': { input: 1.50, output: 7.50, cached: 0.075 },
+  'google/gemini-helium': { input: 1.50, output: 7.50, cached: 0.075 },
+  'google/gemini-4-helium': { input: 1.50, output: 7.50, cached: 0.075 },
 
   // 5. Claude Sonnet 4.6 series (OpenRouter anthropic/claude-sonnet-4.6)
   'claude-sonnet-4.6': { input: 3.00, output: 15.00, cached: 0.30 },
@@ -334,9 +344,10 @@ const HEURISTIC_PRICING_RULES = [
   { match: l => l.includes('sonnet') && (l.includes('4.6') || l.includes('4-6')), rate: { input: 3.00, output: 15.00, cached: 0.30 } },
   { match: l => l.includes('gpt-oss') && l.includes('120b'), rate: { input: 0.15, output: 0.60, cached: 0.075 } },
   { match: l => l.includes('neon'), rate: { input: 3.00, output: 15.00, cached: 0.15 } },
-  { match: l => l.includes('carbon'), rate: { input: 2.00, output: 10.00, cached: 0.10 } },
+  { match: l => l.includes('carbon'), rate: { input: 4.00, output: 20.00, cached: 0.20 } },
+  { match: l => l.includes('helium'), rate: { input: 1.50, output: 7.50, cached: 0.075 } },
   { match: l => l.includes('hydrogen'), rate: { input: 1.50, output: 7.50, cached: 0.075 } },
-  { match: l => l.includes('argon'), rate: { input: 2.00, output: 10.00, cached: 0.10 } },
+  { match: l => l.includes('argon'), rate: { input: 4.00, output: 20.00, cached: 0.20 } },
   { match: l => l.includes('3.8') && l.includes('flash'), rate: { input: 0.825, output: 4.125, cached: 0.0825 } },
   { match: l => (l.includes('3.7') || l.includes('3.6')) && l.includes('flash'), rate: { input: 0.75, output: 3.75, cached: 0.075 } },
   { match: l => l.includes('3.1') && l.includes('pro'), rate: { input: 2.00, output: 12.00, cached: 0.20 } },

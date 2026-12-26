@@ -157,7 +157,7 @@ chmod +x install.sh && ./install.sh
 
 ## 💰 Custom Model Pricing (Optional)
 
-Built-in rates are aligned with OpenRouter pricing (covering Gemini 4 Neon / Carbon / Argon / Hydrogen, Claude Sonnet/Opus 5.5 / 4.6, GPT-OSS, etc.). To override or add private models, create or edit `~/.gemini/antigravity/pricing_config.json` (USD / 1M tokens):
+Built-in rates are aligned with OpenRouter pricing (covering Gemini 4 Neon / Carbon / Argon / Hydrogen, Gemini Helium, Claude Sonnet/Opus 5.5 / 4.6, GPT-OSS, etc.). To override or add private models, create or edit `~/.gemini/antigravity/pricing_config.json` (USD / 1M tokens):
 
 ```json
 {

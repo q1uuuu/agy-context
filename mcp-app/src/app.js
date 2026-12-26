@@ -24,8 +24,9 @@ const state = {
   orchWorkspaceRoot: '',
   orchVersion: null,
   orchTelemetrySig: '',
+  orchWorkspacesSig: '',
   orchLastDetailTask: null,
-  orchFilters: { query: '', kind: 'all', priority: '', model: '' },
+  orchFilters: { query: '', kind: 'all', epicId: '', priority: '', model: '' },
   heatmap: null,
   analytics: null,
   analyticsRange: 'today',
@@ -43,9 +44,12 @@ const state = {
 
 let sessionReqSeq = 0;
 let analyticsReqSeq = 0;
+let orchReqSeq = 0;
 let tasksPolling = false;
 let orchPolling = false;
 let accountsPolling = false;
+let confirmApproveAll = false;
+let confirmApproveAllTimer = null;
 let heatmapCellByDate = new Map();
 let lastTasksRenderSig = '';
 let lastTasksRenderAt = 0;
@@ -1017,6 +1021,22 @@ function syncOrchHeaderControls(board) {
     if (dot) dot.className = `dot ${mode === 'autonomous' ? 'running' : 'warn'}`;
   }
 
+  const concSel = $('orch-concurrency-select');
+  if (concSel) {
+    const val = String(Math.max(1, Math.min(8, Number(board.maxConcurrency) || 4)));
+    if (concSel.value !== val) concSel.value = val;
+  }
+
+  const approveAllBtn = $('orch-approve-all-btn');
+  if (approveAllBtn) {
+    const revCnt = Number(board.counts?.review) || 0;
+    approveAllBtn.hidden = revCnt === 0;
+    if (revCnt === 0 && confirmApproveAll) {
+      confirmApproveAll = false;
+      approveAllBtn.textContent = '全部批准';
+    }
+  }
+
   const archCount = $('orch-archive-count');
   if (archCount) archCount.textContent = String(board.counts?.archived || 0);
 
@@ -1039,6 +1059,7 @@ function applyOrchBoardPayload(board) {
   if (board.workspaceRoot) state.orchWorkspaceRoot = board.workspaceRoot;
   state.orchVersion = board.version ?? null;
   state.orchTelemetrySig = board.telemetrySig || '';
+  if (board.workspacesSig !== undefined) state.orchWorkspacesSig = board.workspacesSig || '';
 
   syncOrchHeaderControls(board);
 
@@ -1061,30 +1082,39 @@ function applyOrchBoardPayload(board) {
   });
 
   renderActiveOrchSubview(false);
+  orchDrawer.syncOpenDrawer?.(board);
 }
 
 async function loadOrchBoard(force = false, { includeArchived = false } = {}) {
   if (orchPolling && !force) return;
+  const reqSeq = ++orchReqSeq;
   orchPolling = true;
   try {
     const res = await callTool('app_orch_get_board', {
       workspaceRoot: state.orchWorkspaceRoot || '',
       sinceVersion: force ? null : state.orchVersion,
       sinceTelemetrySig: force ? '' : state.orchTelemetrySig,
+      sinceWorkspacesSig: force ? '' : state.orchWorkspacesSig,
       includeArchived: Boolean(includeArchived)
     });
+    if (reqSeq !== orchReqSeq) return;
     if (res?.unchanged) {
       state.orchVersion = res.version ?? state.orchVersion;
       state.orchTelemetrySig = res.telemetrySig || state.orchTelemetrySig;
+      if (res.workspacesSig !== undefined) state.orchWorkspacesSig = res.workspacesSig || '';
+      if (Array.isArray(res.knownWorkspaces) && state.orchBoard) {
+        state.orchBoard.knownWorkspaces = res.knownWorkspaces;
+        syncOrchHeaderControls(state.orchBoard);
+      }
       renderActiveOrchSubview(false);
       return;
     }
     applyOrchBoardPayload(res);
     updateSyncClock();
   } catch (err) {
-    if (force) showToast(`加载编排看板失败: ${err.message}`, 'error');
+    if (reqSeq === orchReqSeq && force) showToast(`加载编排看板失败: ${err.message}`, 'error');
   } finally {
-    orchPolling = false;
+    if (reqSeq === orchReqSeq) orchPolling = false;
   }
 }
 
@@ -2158,6 +2188,114 @@ function setPresetRadioSelection(preset) {
   }
 }
 
+const GATE_STATUS_LABEL = {
+  available: '可用',
+  patched: '已打',
+  not_present: '无点位',
+  native: '原生',
+  unsupported: '不支持',
+  missing: '未知',
+  error: '出错'
+};
+
+/**
+ * Renders the per-gate patch-site chips for one binary. Everything comes from the
+ * probe report (which sites exist / are applied), never from the app version string.
+ */
+function renderGateChips(info, elId) {
+  const el = $(elId);
+  if (!el) return;
+  el.innerHTML = '';
+  const gates = info?.capabilities?.gates || {};
+  const addChip = (text, st, g) => {
+    const chip = document.createElement('span');
+    const ok = st === 'available' || st === 'patched' || st === 'native';
+    const neutral = st === 'not_present';
+    chip.className = `badge gate-chip ${ok ? 'badge-ok' : neutral ? 'badge-secondary' : 'badge-warn'}`;
+    chip.textContent = text;
+    chip.title = [g?.label, g?.symbol, g?.detail].filter(Boolean).join(' · ');
+    el.appendChild(chip);
+  };
+  for (const [id, short] of [['gate3a', '3A'], ['gate3b', '3B'], ['gateS', 'S']]) {
+    const g = gates[id];
+    if (!g) continue;
+    const st = g.status || 'missing';
+    addChip(`${short} ${GATE_STATUS_LABEL[st] || st}`, st, g);
+  }
+  const g1 = gates.gate1;
+  const g2 = gates.gate2;
+  const bothGone = g1 && g2 && g1.status === 'not_present' && g2.status === 'not_present';
+  if (bothGone) {
+    addChip('1/2 无点位', 'not_present', { label: `${g1.label} / ${g2.label}`, detail: '窗口档位选择机制在当前版本已移除' });
+  } else {
+    for (const [id, short] of [['gate1', '1'], ['gate2', '2']]) {
+      const g = gates[id];
+      if (!g) continue;
+      addChip(`${short} ${GATE_STATUS_LABEL[g.status] || g.status}`, g.status, g);
+    }
+  }
+  const env = gates.envfix;
+  if (env && env.status !== 'not_present') {
+    addChip(`ENV ${GATE_STATUS_LABEL[env.status] || env.status}`, env.status, env);
+  }
+}
+
+function optionAvailability(targets, name) {
+  const caps = targets.filter((t) => t?.capabilities?.options);
+  if (caps.length === 0) return { known: false, available: true, reason: '' };
+  const opts = caps.map((t) => t.capabilities.options[name]).filter(Boolean);
+  const available = opts.some((o) => o.available);
+  const reason = available ? '' : (opts.find((o) => o.reason)?.reason || '点位报告：不可用');
+  return { known: true, available, reason };
+}
+
+function renderConfigReport(config, d) {
+  const vEl = $('sy-config-version');
+  if (vEl) {
+    const dv = d?.desktop?.appVersion;
+    const cv = d?.cli?.appVersion;
+    vEl.textContent = `桌面端 ${dv ? `v${dv}` : '--'} · CLI ${cv ? `v${cv}` : '--'}`;
+  }
+  const cli = config?.cliSettings;
+  const pathEl = $('sy-config-cli-path');
+  const jsonEl = $('sy-config-cli-json');
+  if (pathEl) pathEl.textContent = cli ? `${cli.path}${cli.exists ? '' : ' (不存在)'}` : '--';
+  if (jsonEl) jsonEl.textContent = cli?.config ? JSON.stringify(cli.config, null, 2) : '(未能读取)';
+
+  const env = config?.env || {};
+  const canWriteShellRc = Boolean(config?.shellRc?.path);
+  const input = $('sy-env-input');
+  const saveBtn = $('sy-env-save');
+  const clearBtn = $('sy-env-clear');
+  if (input) {
+    if (document.activeElement !== input) {
+      input.value = env.configured || env.value || '';
+    }
+    input.disabled = !canWriteShellRc;
+  }
+  if (saveBtn) {
+    saveBtn.disabled = !canWriteShellRc;
+    saveBtn.title = canWriteShellRc ? '为空时默认写入 900000' : '当前平台不支持自动写入 shell 配置';
+  }
+  if (clearBtn) {
+    clearBtn.disabled = !canWriteShellRc;
+    clearBtn.title = canWriteShellRc ? '' : '当前平台不支持自动写入 shell 配置';
+  }
+  const info = $('sy-env-info');
+  if (info) {
+    const parts = [];
+    if (env.value) parts.push(`当前进程 env: ${env.value}`);
+    if (env.configured) parts.push(`已写入配置: ${env.configured}`);
+    if (!env.value && !env.configured) parts.push('当前未设置（1.6.0 自动压缩上限默认 512K，可覆盖为 900K）');
+    if (canWriteShellRc) {
+      parts.push(`写入位置: ${config.shellRc.path}`);
+    } else {
+      parts.push('当前平台不支持自动写入 shell 配置，请在系统环境变量中手动设置 AGY_CLI_AUTO_COMPACT_OVERRIDE');
+    }
+    info.textContent = parts.join(' · ');
+  }
+}
+
 function renderUnlockStatus(d) {
   const preset = d.activePreset || '512k';
   setPresetRadioSelection(preset);
@@ -2167,24 +2305,101 @@ function renderUnlockStatus(d) {
   badge.textContent = unlocked ? '已解锁' : '官方默认 (256K)';
   badge.className = `badge ${unlocked ? 'badge-ok' : ''}`;
 
-  const renderTarget = (info, badgeId, pathId) => {
+  const renderTarget = (info, badgeId, pathId, gatesId) => {
     const b = $(badgeId);
     const p = $(pathId);
     if (!info || !info.exists) {
       b.textContent = '未找到';
       b.className = 'badge shrink-0';
       p.textContent = '未检测到可执行文件';
+      renderGateChips(null, gatesId);
       return;
     }
     b.textContent = info.isUnlocked ? `已解锁${info.appVersion ? ` · v${info.appVersion}` : ''}` : `未解锁${info.appVersion ? ` · v${info.appVersion}` : ''}`;
     b.className = `badge shrink-0 ${info.isUnlocked ? 'badge-ok' : 'badge-warn'}`;
     p.textContent = info.path || '--';
+    renderGateChips(info, gatesId);
   };
-  renderTarget(d.desktop, 'sy-desktop-badge', 'sy-desktop-path');
-  renderTarget(d.cli, 'sy-cli-badge', 'sy-cli-path');
+  renderTarget(d.desktop, 'sy-desktop-badge', 'sy-desktop-path', 'sy-desktop-gates');
+  renderTarget(d.cli, 'sy-cli-badge', 'sy-cli-path', 'sy-cli-gates');
+
+  const targets = [d.desktop, d.cli].filter((i) => i && i.exists);
+
+  // Preset cards: availability comes from the probe report (Gate 3A site).
+  const presetOptions = { '256k': 'preset256k', '512k': 'preset512k', '900k': 'preset900k' };
+  for (const card of document.querySelectorAll('#sy-preset-group [role="radio"]')) {
+    const av = optionAvailability(targets, presetOptions[card.dataset.preset] || '');
+    card.disabled = !av.available;
+    card.setAttribute('aria-disabled', String(!av.available));
+    card.title = av.available ? '' : av.reason;
+  }
+
+  const hint = $('sy-preset-hint');
+  if (hint) {
+    const lines = [];
+    for (const p of ['preset512k', 'preset900k']) {
+      const av = optionAvailability(targets, p);
+      if (av.known && !av.available && av.reason) lines.push(av.reason);
+    }
+    for (const t of targets) {
+      for (const n of (t.capabilities?.notes || [])) {
+        if (!lines.includes(n)) lines.push(n);
+      }
+    }
+    hint.hidden = lines.length === 0;
+    hint.innerHTML = '';
+    for (const line of lines) {
+      const chip = document.createElement('span');
+      chip.className = 'hint-chip';
+      chip.textContent = line;
+      hint.appendChild(chip);
+    }
+  }
 
   const hasBackup = Boolean(d.desktop?.hasBackup || d.cli?.hasBackup);
-  $('sy-restore-btn').disabled = !hasBackup;
+  const restoreAv = optionAvailability(targets, 'restore');
+  $('sy-restore-btn').disabled = !hasBackup || !restoreAv.available;
+  $('sy-restore-btn').title = restoreAv.available ? '' : restoreAv.reason;
+
+  const unlockAv = optionAvailability(targets, 'unlock');
+  const unlockBtn = $('sy-unlock-btn');
+  if (unlockBtn) {
+    unlockBtn.disabled = !unlockAv.available;
+    unlockBtn.title = unlockAv.available ? '' : unlockAv.reason;
+  }
+
+  renderAssessorStatus(d);
+  renderConfigReport(d.config, d);
+}
+
+function renderAssessorStatus(d) {
+  const chk = $('sy-assessor-chk');
+  const badge = $('sy-assessor-badge');
+  if (!chk || !badge) return;
+  const setState = (el, info) => {
+    if (!el) return;
+    const name = el.id === 'sy-assessor-cli' ? 'agy CLI' : '桌面端';
+    if (!info || !info.exists) {
+      el.textContent = `${name} 未找到`;
+      el.className = 'badge badge-secondary';
+      return;
+    }
+    el.textContent = `${name} ${info.assessorDisabled ? '已绕过' : '审查中'}${info.appVersion ? ` · v${info.appVersion}` : ''}`;
+    el.className = `badge ${info.assessorDisabled ? 'badge-ok' : 'badge-warn'}`;
+  };
+  setState($('sy-assessor-desktop'), d.desktop);
+  setState($('sy-assessor-cli'), d.cli);
+
+  const targets = [d.desktop, d.cli].filter((i) => i && i.exists);
+  const av = optionAvailability(targets, 'assessor');
+  const usable = targets.length > 0 && av.available;
+  const allOff = targets.length > 0 && targets.every((i) => i.assessorDisabled);
+  chk.disabled = !usable;
+  chk.title = usable ? '' : av.reason;
+  chk.checked = allOff && usable;
+  badge.textContent = !usable ? '不可用' : allOff ? '已绕过' : targets.some((i) => i.assessorDisabled) ? '部分绕过' : '审查中';
+  badge.title = usable ? '' : av.reason;
+  badge.className = `badge ${!usable || !targets.some((i) => i.assessorDisabled) ? 'badge-warn' : allOff ? 'badge-ok' : 'badge-secondary'}`;
 }
 
 async function loadUpdateStatus(force = false) {
@@ -2844,8 +3059,59 @@ function wireEvents() {
     state.orchWorkspaceRoot = e.target.value || '';
     state.orchVersion = null;
     state.orchTelemetrySig = '';
+    state.orchFilters.epicId = '';
+    const epicSel = $('orch-epic-filter');
+    if (epicSel) epicSel.value = '';
+    orchDag.resetWorkspaceState?.();
     orchDrawer.resetWorkspaceState?.();
     loadOrchBoard(true);
+  });
+
+  $('orch-concurrency-select')?.addEventListener('change', async (e) => {
+    const nextConc = Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 4));
+    try {
+      const res = await callTool('app_orch_mutate_task', {
+        workspaceRoot: state.orchWorkspaceRoot || '',
+        action: 'set_mode',
+        maxConcurrency: nextConc
+      });
+      if (res.board) applyOrchBoardPayload(res.board);
+      showToast(`最大并行子代理数已调整为 ${nextConc}`, 'ok');
+    } catch (err) {
+      showToast(`调整并发数失败: ${err.message}`, 'error');
+      loadOrchBoard(true);
+    }
+  });
+
+  $('orch-approve-all-btn')?.addEventListener('click', async () => {
+    const btn = $('orch-approve-all-btn');
+    if (!btn) return;
+    if (!confirmApproveAll) {
+      confirmApproveAll = true;
+      btn.textContent = '确认全部批准';
+      if (confirmApproveAllTimer) clearTimeout(confirmApproveAllTimer);
+      confirmApproveAllTimer = setTimeout(() => {
+        confirmApproveAll = false;
+        if (btn) btn.textContent = '全部批准';
+      }, 4000);
+      return;
+    }
+    confirmApproveAll = false;
+    if (confirmApproveAllTimer) clearTimeout(confirmApproveAllTimer);
+    btn.textContent = '全部批准';
+    await withButtonLoading(btn, '批准中...', async () => {
+      try {
+        const res = await callTool('app_orch_mutate_task', {
+          workspaceRoot: state.orchWorkspaceRoot || '',
+          action: 'approve_all',
+          epicId: state.orchFilters.epicId || ''
+        });
+        if (res.board) applyOrchBoardPayload(res.board);
+        showToast(`已批量批准 ${res.count || 0} 个待查收任务`, 'ok');
+      } catch (err) {
+        showToast(`批量批准失败: ${err.message}`, 'error');
+      }
+    });
   });
 
   $('orch-mode-toggle')?.addEventListener('click', async () => {
@@ -2872,6 +3138,17 @@ function wireEvents() {
     state.orchFilters.query = e.target.value || '';
     if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
   });
+  $('orch-search')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (e.target.value) {
+        e.target.value = '';
+        state.orchFilters.query = '';
+        if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
+      }
+      e.target.blur();
+    }
+  });
 
   $('orch-kind-filter')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-kind]');
@@ -2880,6 +3157,11 @@ function wireEvents() {
     for (const b of $('orch-kind-filter').querySelectorAll('[data-kind]')) {
       b.setAttribute('aria-pressed', String(b === btn));
     }
+    if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
+  });
+
+  $('orch-epic-filter')?.addEventListener('change', (e) => {
+    state.orchFilters.epicId = e.target.value || '';
     if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
   });
 
@@ -2968,20 +3250,64 @@ function wireEvents() {
     withButtonLoading($('sy-recheck-btn'), '检测中...', () => loadUnlockStatus(true))
   );
   $('sy-unlock-btn').addEventListener('click', () =>
-    withButtonLoading($('sy-unlock-btn'), '解锁中...', async () => {
+    withButtonLoading($('sy-unlock-btn'), '应用中...', async () => {
       $('sy-log-card').hidden = false;
-      $('sy-log-box').textContent = '正在执行上下文门禁解锁...';
+      const preset = document.querySelector('#sy-preset-group [role="radio"][aria-checked="true"]')?.dataset.preset || '512k';
+      const assessor = Boolean($('sy-assessor-chk')?.checked);
+      $('sy-log-box').textContent = `正在按所选项应用点位（档位 ${preset.toUpperCase()}${assessor ? ' + 绕过工具验证' : ''}）...`;
       try {
-        const res = await callTool('app_unlock_action', { action: 'unlock', target: 'all' });
+        const res = await callTool('app_unlock_action', { action: 'unlock', target: 'all', preset, assessor, contextUnlock: true });
         $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
-        showToast(res.message || (res.success ? '解锁完成，重启 Antigravity 后生效' : '解锁失败'), res.success ? 'ok' : 'error');
+        showToast(res.message || (res.success ? '已按选项应用，重启 Antigravity 后生效' : '应用失败'), res.success ? 'ok' : 'error');
         await loadUnlockStatus(true);
       } catch (err) {
         $('sy-log-box').textContent = err.message;
-        showToast(`解锁异常: ${err.message}`, 'error');
+        showToast(`应用异常: ${err.message}`, 'error');
       }
     })
   );
+
+  $('sy-env-save').addEventListener('click', () =>
+    withButtonLoading($('sy-env-save'), '写入中...', async () => {
+      const val = ($('sy-env-input')?.value || '').trim() || '900000';
+      try {
+        const res = await callTool('app_unlock_action', { action: 'env', value: val });
+        showToast(res.message || (res.success ? `已写入 ${val}` : '写入失败'), res.success ? 'ok' : 'error');
+        await loadUnlockStatus(true);
+      } catch (err) {
+        showToast(`写入失败: ${err.message}`, 'error');
+      }
+    })
+  );
+
+  $('sy-env-clear').addEventListener('click', () =>
+    withButtonLoading($('sy-env-clear'), '清除中...', async () => {
+      try {
+        const res = await callTool('app_unlock_action', { action: 'env', value: '' });
+        showToast(res.message || (res.success ? '已清除' : '清除失败'), res.success ? 'ok' : 'error');
+        await loadUnlockStatus(true);
+      } catch (err) {
+        showToast(`清除失败: ${err.message}`, 'error');
+      }
+    })
+  );
+
+  $('sy-assessor-chk').addEventListener('change', async () => {
+    const chk = $('sy-assessor-chk');
+    const disabled = chk.checked;
+    chk.disabled = true;
+    $('sy-log-card').hidden = false;
+    $('sy-log-box').textContent = disabled ? '正在绕过工具验证...' : '正在恢复工具验证...';
+    try {
+      const res = await callTool('app_unlock_action', { action: 'assessor', disabled, target: 'all' });
+      $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
+      showToast(res.message || (res.success ? (disabled ? '已绕过工具验证，重启 Antigravity 后生效' : '工具验证已恢复') : '操作失败'), res.success ? 'ok' : 'error');
+    } catch (err) {
+      $('sy-log-box').textContent = err.message;
+      showToast(`操作异常: ${err.message}`, 'error');
+    }
+    await loadUnlockStatus(true);
+  });
 
   $('sy-restore-btn').addEventListener('click', () =>
     withButtonLoading($('sy-restore-btn'), '还原中...', async () => {
@@ -3175,7 +3501,13 @@ async function init() {
   }, 5000);
 
   setInterval(() => {
-    if (document.hidden || document.querySelector('dialog[open]')) return;
+    if (document.hidden) return;
+    // Allow live board + read-only task drawer telemetry refresh while pausing on edit/modal dialogs
+    const blockingModalOpen = Boolean(
+      document.querySelector('#orch-create-dialog[open], #orch-reject-dialog[open], #orch-product-drawer[open], #orch-archive-drawer[open]')
+      || orchDrawer.isEditing?.()
+    );
+    if (blockingModalOpen) return;
     if (state.activeNav === 'tasks' && (state.tasksSubview === 'board' || state.tasksSubview === 'dag')) {
       loadOrchBoard(false);
     }

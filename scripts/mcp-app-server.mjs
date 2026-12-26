@@ -138,12 +138,14 @@ const [
     decomposeTasks,
     updateTask,
     approveTask,
+    approveAllReviewTasks,
     rejectTask,
     requeueTask,
     deleteTask,
     assignSubagent,
     addComment,
     addAttachment,
+    deleteAttachment,
     getTaskDetail,
     setBoardMode,
     pollOrchestrator,
@@ -168,7 +170,9 @@ const [
     applyUnlock,
     restoreOriginal,
     savePreset,
-    getSavedPreset
+    getSavedPreset,
+    setAssessorDisabled,
+    setAutoCompactOverride
   },
   {
     checkForUpdates,
@@ -335,14 +339,18 @@ const TOOLS = [
   {
     name: 'app_unlock_action',
     title: 'Manage Context Unlock',
-    description: 'Inspect unlock status, set preset budget, apply binary unlock, or restore backup.',
+    description: 'Inspect unlock status (including config paths/contents and per-gate availability), set preset budget, apply the selected options, toggle the command assessor, write AGY_CLI_AUTO_COMPACT_OVERRIDE, or restore backup.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string' },
         force: { type: 'boolean' },
         preset: { type: 'string' },
-        target: { type: 'string' }
+        target: { type: 'string' },
+        disabled: { type: 'boolean' },
+        contextUnlock: { type: 'boolean' },
+        assessor: { type: 'boolean' },
+        value: { type: ['string', 'null'] }
       }
     },
     _meta: APP_ONLY_META
@@ -370,6 +378,7 @@ const TOOLS = [
         workspaceRoot: { type: 'string' },
         sinceVersion: { type: 'number' },
         sinceTelemetrySig: { type: 'string' },
+        sinceWorkspacesSig: { type: 'string' },
         includeArchived: { type: 'boolean' }
       }
     },
@@ -408,8 +417,13 @@ const TOOLS = [
         filename: { type: 'string' },
         mimeType: { type: 'string' },
         base64Data: { type: 'string' },
+        attachmentId: { type: 'string' },
+        verdict: { type: 'string' },
+        round: { type: 'number' },
         reason: { type: 'string' },
         note: { type: 'string' },
+        epicId: { type: 'string' },
+        changedFiles: { type: 'array', items: { type: 'string' } },
         followupIndex: { type: 'number' },
         force: { type: 'boolean' },
         includeArchived: { type: 'boolean' }
@@ -513,7 +527,8 @@ const TOOLS = [
         acceptanceCriteria: { type: 'string' },
         planMd: { type: 'string' },
         walkthroughMd: { type: 'string' },
-        followups: { type: 'array' }
+        followups: { type: 'array' },
+        changedFiles: { type: 'array', items: { type: 'string' }, description: 'Optional list of edited file paths to verify against declared task scope' }
       },
       required: ['taskId']
     }
@@ -521,15 +536,17 @@ const TOOLS = [
   {
     name: 'orch_comment',
     title: 'Comment On Orchestrator Task',
-    description: 'Append a structured comment (plan, walkthrough, question, permission, note) to an orchestration task.',
+    description: 'Append a structured comment (plan, walkthrough, review, question, permission, note) to an orchestration task.',
     inputSchema: {
       type: 'object',
       properties: {
         workspaceRoot: { type: 'string' },
         taskId: { type: 'string' },
-        kind: { type: 'string', description: 'plan | walkthrough | question | permission | note' },
+        kind: { type: 'string', description: 'plan | walkthrough | review | question | permission | note' },
         author: { type: 'string' },
-        body: { type: 'string' }
+        body: { type: 'string' },
+        verdict: { type: 'string', description: 'Optional review verdict when kind=review: pass | changes_requested' },
+        round: { type: 'number', description: 'Optional review round number (auto-incremented when omitted)' }
       },
       required: ['taskId', 'body']
     }
@@ -545,6 +562,7 @@ const TOOLS = [
         taskId: { type: 'string' },
         subagentId: { type: 'string' },
         role: { type: 'string' },
+        modelHint: { type: 'string', description: 'Optional model name actually dispatched via invoke_subagent' },
         worktreeBranch: { type: 'string' },
         startRunning: { type: 'boolean' }
       },
@@ -688,6 +706,23 @@ function setBoardFastPathCache(cacheKey, entry) {
   }
 }
 
+const ZOMBIE_IDLE_MS = 2 * 60 * 1000;
+
+function evaluateZombieAlert(task, telemetry, nowMs) {
+  if (!task || !task.subagentId) {
+    return { zombieAlert: false, zombieReason: '' };
+  }
+  const refTime = telemetry.lastModifiedMs > 0 ? telemetry.lastModifiedMs : (task.updatedAt || nowMs);
+  const idleMs = Math.max(0, nowMs - refTime);
+  const zombieAlert = !telemetry.isRunning
+    && telemetry.subagentRunning === 0
+    && (telemetry.isKilled || idleMs > ZOMBIE_IDLE_MS);
+  const zombieReason = zombieAlert
+    ? (telemetry.isKilled ? '子代理会话已终止' : '对应会话已停止超过 2 分钟且无子代理运行')
+    : '';
+  return { zombieAlert, zombieReason };
+}
+
 function normalizeTaskTelemetry(tele) {
   if (!tele) {
     return {
@@ -698,6 +733,7 @@ function normalizeTaskTelemetry(tele) {
       lastModifiedMs: 0,
       subagentTotal: 0,
       subagentRunning: 0,
+      estimatedCost: null,
       estimatedCostFormatted: '',
       costDetail: null,
       focus: '',
@@ -718,6 +754,7 @@ function normalizeTaskTelemetry(tele) {
     lastModifiedMs: tele.lastModifiedMs || 0,
     subagentTotal: tele.subagentTotal || 0,
     subagentRunning: tele.subagentRunning || 0,
+    estimatedCost: Number.isFinite(Number(tele.estimatedCost)) ? Number(tele.estimatedCost) : null,
     estimatedCostFormatted: tele.estimatedCostFormatted || '',
     costDetail: tele.costDetail || null,
     focus: tele.progress?.focus || '',
@@ -731,13 +768,18 @@ function normalizeTaskTelemetry(tele) {
   };
 }
 
-async function buildReconciledOrchBoard({ workspaceRoot = '', sinceVersion = null, sinceTelemetrySig = '', includeArchived = false } = {}) {
+async function buildReconciledOrchBoard({ workspaceRoot = '', sinceVersion = null, sinceTelemetrySig = '', sinceWorkspacesSig = '', includeArchived = false } = {}) {
   const root = resolveWorkspaceRoot(workspaceRoot);
   const incArchived = Boolean(includeArchived);
   const hasSinceVersion = sinceVersion !== null && sinceVersion !== undefined;
   const sinceVerNum = hasSinceVersion ? Number(sinceVersion) : null;
   const cacheKey = `${root}::${incArchived ? 1 : 0}`;
   const nowMs = Date.now();
+  const knownWorkspaces = listKnownWorkspaces(64);
+  const workspacesSig = knownWorkspaces
+    .map(w => `${w.workspacePath}:${w.workspaceName}:${w.activeTaskCount || 0}:${w.hasOrchDb ? 1 : 0}`)
+    .join('|');
+  const workspacesChanged = Boolean(sinceWorkspacesSig) && String(sinceWorkspacesSig) !== workspacesSig;
 
   let fullBoard = null;
   if (hasSinceVersion) {
@@ -756,6 +798,8 @@ async function buildReconciledOrchBoard({ workspaceRoot = '', sinceVersion = nul
           unchanged: true,
           version: probe.version,
           telemetrySig: fastEntry.telemetrySig,
+          workspacesSig,
+          ...(workspacesChanged ? { knownWorkspaces } : {}),
           workspaceRoot: probe.workspaceRoot
         };
       }
@@ -791,7 +835,6 @@ async function buildReconciledOrchBoard({ workspaceRoot = '', sinceVersion = nul
   const teleMap = idsToQuery.size > 0
     ? await getConversationTelemetryByIds(Array.from(idsToQuery))
     : new Map();
-  const ZOMBIE_IDLE_MS = 2 * 60 * 1000;
 
   const enrichList = (list) => list.map(t => {
     if (!t.subagentId) return { ...t, telemetry: null, zombieAlert: false, zombieReason: '' };
@@ -810,23 +853,36 @@ async function buildReconciledOrchBoard({ workspaceRoot = '', sinceVersion = nul
       telemetry = staticTelemetryCache.get(t.subagentId)?.telemetry || normalizeTaskTelemetry(null);
     }
 
-    const refTime = telemetry.lastModifiedMs > 0 ? telemetry.lastModifiedMs : (t.updatedAt || nowMs);
-    const idleMs = Math.max(0, nowMs - refTime);
-    const zombieAlert = t.status === 'in_progress'
-      && !telemetry.isRunning
-      && telemetry.subagentRunning === 0
-      && (telemetry.isKilled || idleMs > ZOMBIE_IDLE_MS);
-    const zombieReason = zombieAlert
-      ? (telemetry.isKilled ? '子代理会话已终止' : '对应会话已停止超过 2 分钟且无子代理运行')
-      : '';
+    const { zombieAlert, zombieReason } = t.status === 'in_progress'
+      ? evaluateZombieAlert(t, telemetry, nowMs)
+      : { zombieAlert: false, zombieReason: '' };
     return { ...t, telemetry, zombieAlert, zombieReason };
   });
 
   const tasks = enrichList(fullBoard.tasks || []);
   const archivedTasks = enrichList(fullBoard.archivedTasks || []);
+
+  // Accurate numeric cost rollup for Epics across all child tasks (active + archived)
+  const epicCostMap = new Map();
+  for (const t of [...tasks, ...archivedTasks]) {
+    if (!t.parentId) continue;
+    const c = Number(t.telemetry?.estimatedCost);
+    if (Number.isFinite(c) && c > 0) {
+      epicCostMap.set(t.parentId, (epicCostMap.get(t.parentId) || 0) + c);
+    }
+  }
+  const formatRollupCost = (v) => (v > 0 ? (v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`) : '');
+  for (const t of tasks) {
+    if (t.taskType === 'epic') {
+      const sum = epicCostMap.get(t.id) || 0;
+      t.epicCostTotal = sum;
+      t.epicCostFormatted = formatRollupCost(sum);
+    }
+  }
+
   const telemetrySig = tasks
-    .filter(t => t.subagentId)
-    .map(t => `${t.id}:${t.telemetry?.isRunning ? 1 : 0}:${t.telemetry?.stepsDone || 0}/${t.telemetry?.stepsTotal || 0}:${t.telemetry?.latestContextTokens || 0}:${t.telemetry?.currentModel || ''}:${t.telemetry?.estimatedCostFormatted || ''}:${t.zombieAlert ? 1 : 0}:${t.telemetry?.focus || ''}`)
+    .filter(t => t.subagentId || t.epicCostFormatted)
+    .map(t => `${t.id}:${t.telemetry?.isRunning ? 1 : 0}:${t.telemetry?.stepsDone || 0}/${t.telemetry?.stepsTotal || 0}:${t.telemetry?.latestContextTokens || 0}:${t.telemetry?.currentModel || ''}:${t.telemetry?.estimatedCostFormatted || ''}:${t.epicCostFormatted || ''}:${t.zombieAlert ? 1 : 0}:${t.telemetry?.focus || ''}`)
     .join('|');
 
   const enrichedAll = [...tasks, ...archivedTasks];
@@ -856,6 +912,8 @@ async function buildReconciledOrchBoard({ workspaceRoot = '', sinceVersion = nul
       unchanged: true,
       version: fullBoard.version,
       telemetrySig,
+      workspacesSig,
+      ...(workspacesChanged ? { knownWorkspaces } : {}),
       workspaceRoot: fullBoard.workspaceRoot
     };
   }
@@ -870,10 +928,11 @@ async function buildReconciledOrchBoard({ workspaceRoot = '', sinceVersion = nul
     ...fullBoard,
     unchanged: false,
     telemetrySig,
+    workspacesSig,
     tasks,
     archivedTasks,
     zombieCount: tasks.filter(t => t.zombieAlert).length,
-    knownWorkspaces: listKnownWorkspaces(12),
+    knownWorkspaces,
     productSummary
   };
 }
@@ -1241,13 +1300,38 @@ async function handleToolCall(name, args = {}) {
         return toolOk('Preset saved.', result);
       }
       if (action === 'unlock') {
+        const options = {
+          contextUnlock: args.contextUnlock !== false,
+          assessor: Boolean(args.assessor),
+          preset: args.preset || null
+        };
         const result = (await callSidecarApi('/api/context/unlock', {
           method: 'POST',
-          body: { target: args.target || 'desktop' },
-          timeoutMs: 15000
-        })) || await applyUnlock(args.target || 'desktop');
+          body: { target: args.target || 'desktop', ...options },
+          timeoutMs: 20000
+        })) || await applyUnlock(args.target || 'desktop', options);
         warmCache.unlockStatus = null;
         return toolOk(result.success ? 'Unlock applied.' : (result.message || 'Unlock failed'), result);
+      }
+      if (action === 'assessor') {
+        const disabled = Boolean(args.disabled);
+        const result = (await callSidecarApi('/api/context/assessor', {
+          method: 'POST',
+          body: { disabled, target: args.target || 'all' },
+          timeoutMs: 15000
+        })) || await setAssessorDisabled(disabled, args.target || 'all');
+        warmCache.unlockStatus = null;
+        return toolOk(result.success ? (disabled ? 'Command assessor disabled.' : 'Command assessor restored.') : (result.message || 'Assessor toggle failed'), result);
+      }
+      if (action === 'env') {
+        const value = (args.value == null || args.value === '') ? null : String(args.value);
+        const result = (await callSidecarApi('/api/context/env', {
+          method: 'POST',
+          body: { value },
+          timeoutMs: 5000
+        })) || setAutoCompactOverride(value);
+        warmCache.unlockStatus = null;
+        return toolOk(result.message || (result.success ? 'Env override written.' : 'Env override failed'), result);
       }
       if (action === 'restore') {
         const result = (await callSidecarApi('/api/context/restore', {
@@ -1281,6 +1365,7 @@ async function handleToolCall(name, args = {}) {
           workspaceRoot: args.workspaceRoot || '',
           sinceVersion: args.sinceVersion ?? null,
           sinceTelemetrySig: args.sinceTelemetrySig || '',
+          sinceWorkspacesSig: args.sinceWorkspacesSig || '',
           includeArchived: Boolean(args.includeArchived)
         });
         const msg = data.unchanged
@@ -1308,6 +1393,9 @@ async function handleToolCall(name, args = {}) {
           case 'approve':
             result = { task: approveTask(ws, args.taskId, { note: args.note || '' }) };
             break;
+          case 'approve_all':
+            result = approveAllReviewTasks(ws, { epicId: args.epicId || '', note: args.note || '' });
+            break;
           case 'reject':
             result = { task: rejectTask(ws, args.taskId, { reason: args.reason || '', targetStatus: args.status || 'todo' }) };
             break;
@@ -1318,10 +1406,24 @@ async function handleToolCall(name, args = {}) {
             result = deleteTask(ws, args.taskId);
             break;
           case 'add_comment':
-            result = { task: addComment(ws, { taskId: args.taskId, kind: args.kind || 'note', author: args.author || 'user', body: args.body }) };
+            result = {
+              task: addComment(ws, {
+                taskId: args.taskId,
+                kind: args.kind || 'note',
+                author: args.author || 'user',
+                body: args.body,
+                meta: {
+                  ...(args.verdict ? { verdict: args.verdict } : {}),
+                  ...(args.round !== undefined ? { round: args.round } : {})
+                }
+              })
+            };
             break;
           case 'add_attachment':
             result = { task: addAttachment(ws, { taskId: args.taskId, filename: args.filename, mimeType: args.mimeType, base64Data: args.base64Data }) };
+            break;
+          case 'delete_attachment':
+            result = { task: deleteAttachment(ws, { taskId: args.taskId, attachmentId: args.attachmentId }) };
             break;
           case 'get_detail':
             result = { task: getTaskDetail(ws, args.taskId) };
@@ -1390,7 +1492,29 @@ async function handleToolCall(name, args = {}) {
     case 'orch_poll': {
       try {
         const data = pollOrchestrator(args.workspaceRoot || '');
-        const summary = `Mode=${data.mode}, parallelBatch=${data.parallelBatch.length}, inProgress=${data.inProgress.length}, reviewPending=${data.reviewPending.length}`;
+        const subIds = Array.from(new Set(data.inProgress.map(t => t.subagentId).filter(Boolean)));
+        if (subIds.length > 0) {
+          const teleMap = await getConversationTelemetryByIds(subIds);
+          const nowMs = Date.now();
+          data.inProgress = data.inProgress.map(t => {
+            if (!t.subagentId) return { ...t, zombieAlert: false, zombieReason: '' };
+            const telemetry = normalizeTaskTelemetry(teleMap.get(t.subagentId));
+            const { zombieAlert, zombieReason } = evaluateZombieAlert(t, telemetry, nowMs);
+            return {
+              ...t,
+              isRunning: telemetry.isRunning,
+              currentModel: telemetry.currentModel || t.modelHint || '',
+              zombieAlert,
+              zombieReason
+            };
+          });
+          data.zombies = data.inProgress.filter(t => t.zombieAlert);
+        }
+        const extra = [
+          data.zombies.length > 0 ? `zombies=${data.zombies.length}` : '',
+          data.epicsReadyToClose.length > 0 ? `epicsReady=${data.epicsReadyToClose.length}` : ''
+        ].filter(Boolean).join(', ');
+        const summary = `Mode=${data.mode}, parallelBatch=${data.parallelBatch.length}, inProgress=${data.inProgress.length}, reviewPending=${data.reviewPending.length}${extra ? `, ${extra}` : ''}`;
         return toolOk(summary, data);
       } catch (err) {
         return toolError(err.message);
@@ -1414,9 +1538,12 @@ async function handleToolCall(name, args = {}) {
       try {
         const { force: _ignoredForce, ...safePatch } = args || {};
         const res = updateTask(args.workspaceRoot || '', args.taskId, safePatch, { author: args.author || 'agent' });
-        const msg = res.heldForReview
+        const scopeWarn = res.outOfScopeFiles?.length > 0
+          ? ` [WARNING: ${res.outOfScopeFiles.length} out-of-scope file(s): ${res.outOfScopeFiles.join(', ')}]`
+          : '';
+        const msg = (res.heldForReview
           ? `Task ${args.taskId} held at review (supervised mode, scope locked pending user approval).`
-          : `Task ${args.taskId} updated to ${res.task.status}.`;
+          : `Task ${args.taskId} updated to ${res.task.status}.`) + scopeWarn;
         return toolOk(msg, res);
       } catch (err) {
         return toolError(err.message);
@@ -1425,11 +1552,15 @@ async function handleToolCall(name, args = {}) {
 
     case 'orch_comment': {
       try {
+        const meta = {};
+        if (args.verdict) meta.verdict = args.verdict;
+        if (args.round !== undefined) meta.round = args.round;
         const task = addComment(args.workspaceRoot || '', {
           taskId: args.taskId,
           kind: args.kind || 'note',
           author: args.author || 'agent',
-          body: args.body
+          body: args.body,
+          meta
         });
         return toolOk(`Comment (${args.kind || 'note'}) added to ${args.taskId}.`, { task });
       } catch (err) {
@@ -1443,6 +1574,7 @@ async function handleToolCall(name, args = {}) {
           taskId: args.taskId,
           subagentId: args.subagentId,
           role: args.role || '',
+          modelHint: args.modelHint || '',
           worktreeBranch: args.worktreeBranch || 'branch',
           startRunning: args.startRunning !== false
         });

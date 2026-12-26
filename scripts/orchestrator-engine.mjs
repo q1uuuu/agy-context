@@ -27,9 +27,11 @@ export const ORCH_STATUSES = ['todo', 'in_progress', 'review', 'done', 'archived
 export const ORCH_PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
 export const ORCH_SIZES = ['small', 'medium', 'large'];
 export const ORCH_TYPES = ['epic', 'feature', 'ui_design', 'ui_impl', 'bugfix', 'refactor', 'test', 'migration'];
-export const COMMENT_KINDS = ['plan', 'walkthrough', 'question', 'permission', 'note', 'system'];
+export const COMMENT_KINDS = ['plan', 'walkthrough', 'review', 'question', 'permission', 'note', 'system'];
+export const REVIEW_VERDICTS = ['pass', 'changes_requested'];
 export const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_INLINE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
 
 function requireDatabaseSync() {
   if (!DatabaseSync) {
@@ -75,7 +77,7 @@ export function resolveWorkspaceRoot(explicitRoot = '') {
     if (val && fs.existsSync(val)) return val;
   }
 
-  const known = listKnownWorkspaces(12);
+  const known = listKnownWorkspaces(64);
   const withActiveTasks = known.find(w => (w.activeTaskCount || 0) > 0);
   if (withActiveTasks) return path.resolve(withActiveTasks.workspacePath);
   const withDb = known.find(w => w.hasOrchDb);
@@ -110,15 +112,34 @@ function ensureOrchDirs(workspaceRoot) {
   return dir;
 }
 
-function touchSignal(workspaceRoot, rev, reason = 'mutation') {
+function touchSignal(workspaceRoot, rev, reason = 'mutation', { preserveRev = false } = {}) {
   try {
     ensureOrchDirs(workspaceRoot);
     const sigPath = getSignalPath(workspaceRoot);
-    fs.writeFileSync(sigPath, JSON.stringify({
-      rev: Number(rev) || 0,
+    let effectiveRev = Number(rev) || 0;
+    if (preserveRev) {
+      let existingRev = 0;
+      try {
+        if (fs.existsSync(sigPath)) {
+          const parsed = JSON.parse(fs.readFileSync(sigPath, 'utf8'));
+          existingRev = Number(parsed?.rev) || 0;
+        }
+      } catch {}
+      effectiveRev = Math.max(effectiveRev, existingRev);
+    }
+    const payload = JSON.stringify({
+      rev: effectiveRev,
       reason: String(reason || 'mutation'),
       at: Date.now()
-    }), 'utf8');
+    });
+    const tmpPath = `${sigPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, payload, 'utf8');
+      fs.renameSync(tmpPath, sigPath);
+    } catch {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      fs.writeFileSync(sigPath, payload, 'utf8');
+    }
   } catch {
     // Non-fatal if signal touch fails
   }
@@ -239,6 +260,8 @@ function initSchema(db) {
       position INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
+      started_at INTEGER NOT NULL DEFAULT 0,
+      review_at INTEGER NOT NULL DEFAULT 0,
       completed_at INTEGER NOT NULL DEFAULT 0
     );
 
@@ -272,10 +295,20 @@ function initSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_attachments_task ON attachments(task_id);
   `);
 
+  // Idempotent schema migration for existing DBs
+  const cols = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(c => c.name));
+  if (!cols.has('started_at')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!cols.has('review_at')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN review_at INTEGER NOT NULL DEFAULT 0;');
+  }
+
   const defaults = [
     ['rev', '1'],
     ['mode', 'supervised'],
     ['max_concurrency', '4'],
+    ['max_review_rounds', '3'],
     ['next_epic_seq', '1'],
     ['next_task_seq', '1'],
     ['updated_at', String(Date.now())]
@@ -373,7 +406,30 @@ function findOverlapPeers(candidateScope, otherScopesList) {
   return conflicts;
 }
 
-function hydrateTaskRow(row, commentCountMap = null) {
+/**
+ * Verify that all changed file paths stay within declared scope prefixes.
+ */
+export function verifyTaskScope(scope, changedFiles) {
+  const scopeList = normalizeStringArray(scope).map(normalizeScopePath).filter(Boolean);
+  const files = normalizeStringArray(changedFiles);
+  if (scopeList.length === 0 || files.length === 0) {
+    return { ok: true, outOfScopeFiles: [], checkedCount: files.length };
+  }
+  const outOfScopeFiles = [];
+  for (const rawFile of files) {
+    const f = normalizeScopePath(rawFile);
+    if (!f) continue;
+    const matched = scopeList.some(s => s === '.' || f === s || f.startsWith(`${s}/`));
+    if (!matched) outOfScopeFiles.push(rawFile);
+  }
+  return {
+    ok: outOfScopeFiles.length === 0,
+    outOfScopeFiles,
+    checkedCount: files.length
+  };
+}
+
+function hydrateTaskRow(row, commentCountMap = null, attachmentCountMap = null, reviewSummaryMap = null) {
   const dependsOn = normalizeStringArray(safeJsonParse(row.depends_on, []));
   const scope = normalizeStringArray(safeJsonParse(row.scope, []));
   const parsedFollowups = safeJsonParse(row.followups_json, []);
@@ -403,9 +459,12 @@ function hydrateTaskRow(row, commentCountMap = null) {
     position: Number(row.position) || 0,
     createdAt: Number(row.created_at) || 0,
     updatedAt: Number(row.updated_at) || 0,
+    startedAt: Number(row.started_at) || 0,
+    reviewAt: Number(row.review_at) || 0,
     completedAt: Number(row.completed_at) || 0,
     commentCount: commentCountMap ? (commentCountMap.get(row.id) || 0) : 0,
-    attachmentCount: 0
+    attachmentCount: attachmentCountMap ? (attachmentCountMap.get(row.id) || 0) : 0,
+    reviewSummary: reviewSummaryMap ? (reviewSummaryMap.get(row.id) || null) : null
   };
 }
 
@@ -485,52 +544,72 @@ export function computeDagInsights(tasks) {
     return layer;
   }
 
-  // Compute longest path weight for critical path highlighting
-  const chainLen = new Map();
-  const nextOnChain = new Map();
-  const dependents = new Map(tasks.map(t => [t.id, []]));
-  for (const t of tasks) {
-    for (const depId of t.dependsOn) {
-      if (dependents.has(depId)) dependents.get(depId).push(t.id);
-    }
+  // Compute size-weighted longest path per Epic group for critical path highlighting
+  const SIZE_WEIGHT = { small: 1, medium: 2, large: 4 };
+  const criticalPathIds = new Set();
+  const nonEpicTasks = tasks.filter(t => t.taskType !== 'epic');
+  const groups = new Map();
+  for (const t of nonEpicTasks) {
+    const gKey = t.parentId || '__root__';
+    if (!groups.has(gKey)) groups.set(gKey, []);
+    groups.get(gKey).push(t);
   }
 
-  function longestDownstream(id, seen = new Set()) {
-    if (chainLen.has(id)) return chainLen.get(id);
-    if (seen.has(id)) return 0;
-    seen.add(id);
-    let best = 0;
-    let bestChild = '';
-    for (const cid of (dependents.get(id) || [])) {
-      const cand = longestDownstream(cid, seen);
-      if (cand > best) {
-        best = cand;
-        bestChild = cid;
+  for (const groupTasks of groups.values()) {
+    const groupIds = new Set(groupTasks.map(t => t.id));
+    const dependents = new Map(groupTasks.map(t => [t.id, []]));
+    for (const t of groupTasks) {
+      for (const depId of t.dependsOn) {
+        if (groupIds.has(depId)) dependents.get(depId).push(t.id);
       }
     }
-    seen.delete(id);
-    const total = 1 + best;
-    chainLen.set(id, total);
-    if (bestChild) nextOnChain.set(id, bestChild);
-    return total;
-  }
 
-  let bestRoot = '';
-  let bestRootLen = 0;
-  for (const t of tasks) {
-    if (t.taskType === 'epic') continue;
-    const len = longestDownstream(t.id);
-    if (len > bestRootLen && t.dependsOn.filter(d => byId.has(d)).length === 0) {
-      bestRootLen = len;
-      bestRoot = t.id;
+    const memo = new Map();
+    const nextOnChain = new Map();
+    const longestDownstream = (id, seen = new Set()) => {
+      if (memo.has(id)) return memo.get(id);
+      if (seen.has(id)) return { weight: 0, count: 0 };
+      seen.add(id);
+      let bestWeight = 0;
+      let bestCount = 0;
+      let bestChild = '';
+      for (const cid of (dependents.get(id) || [])) {
+        const cand = longestDownstream(cid, seen);
+        if (cand.weight > bestWeight || (cand.weight === bestWeight && cand.count > bestCount)) {
+          bestWeight = cand.weight;
+          bestCount = cand.count;
+          bestChild = cid;
+        }
+      }
+      seen.delete(id);
+      const nodeW = SIZE_WEIGHT[byId.get(id)?.size] || 2;
+      const res = { weight: nodeW + bestWeight, count: 1 + bestCount };
+      memo.set(id, res);
+      if (bestChild) nextOnChain.set(id, bestChild);
+      return res;
+    };
+
+    let bestRoot = '';
+    let bestRootWeight = 0;
+    let bestRootCount = 0;
+    for (const t of groupTasks) {
+      const hasGroupParent = t.dependsOn.some(d => groupIds.has(d));
+      if (hasGroupParent) continue;
+      const res = longestDownstream(t.id);
+      if (res.count >= 2 && (res.weight > bestRootWeight || (res.weight === bestRootWeight && res.count > bestRootCount))) {
+        bestRootWeight = res.weight;
+        bestRootCount = res.count;
+        bestRoot = t.id;
+      }
     }
-  }
-  const criticalPathIds = new Set();
-  if (bestRoot && bestRootLen >= 2) {
-    let cur = bestRoot;
-    while (cur && !criticalPathIds.has(cur)) {
-      criticalPathIds.add(cur);
-      cur = nextOnChain.get(cur) || '';
+    if (bestRoot) {
+      let cur = bestRoot;
+      const visited = new Set();
+      while (cur && !visited.has(cur)) {
+        visited.add(cur);
+        criticalPathIds.add(cur);
+        cur = nextOnChain.get(cur) || '';
+      }
     }
   }
 
@@ -586,7 +665,26 @@ function loadAllTasksRaw(db) {
   const rows = db.prepare('SELECT * FROM tasks ORDER BY position ASC, created_at ASC').all();
   const cRows = db.prepare('SELECT task_id, COUNT(*) AS cnt FROM comments GROUP BY task_id').all();
   const commentCountMap = new Map(cRows.map(r => [r.task_id, Number(r.cnt) || 0]));
-  return rows.map(r => hydrateTaskRow(r, commentCountMap));
+  const aRows = db.prepare('SELECT task_id, COUNT(*) AS cnt FROM attachments GROUP BY task_id').all();
+  const attachmentCountMap = new Map(aRows.map(r => [r.task_id, Number(r.cnt) || 0]));
+  const revRows = db.prepare(
+    "SELECT task_id, meta_json, created_at FROM comments WHERE kind = 'review' ORDER BY created_at ASC, id ASC"
+  ).all();
+  const reviewSummaryMap = new Map();
+  for (const r of revRows) {
+    const prev = reviewSummaryMap.get(r.task_id);
+    const meta = safeJsonParse(r.meta_json, {});
+    const count = (prev?.count || 0) + 1;
+    const round = Number.isInteger(meta?.round) && meta.round > 0 ? meta.round : count;
+    const verdict = REVIEW_VERDICTS.includes(meta?.verdict) ? meta.verdict : (prev?.verdict || '');
+    reviewSummaryMap.set(r.task_id, {
+      count,
+      round,
+      verdict,
+      updatedAt: Number(r.created_at) || 0
+    });
+  }
+  return rows.map(r => hydrateTaskRow(r, commentCountMap, attachmentCountMap, reviewSummaryMap));
 }
 
 function buildEmptyBoard(root) {
@@ -712,6 +810,12 @@ export function createTask(workspaceRoot, input = {}) {
       throw new Error(`任务 ID 已存在: ${id}`);
     }
 
+    const existingIdSet = new Set(existing.map(t => t.id));
+    const missingDeps = dependsOn.filter(d => d !== id && !existingIdSet.has(d));
+    if (missingDeps.length > 0) {
+      throw new Error(`前置依赖不存在: ${missingDeps.join(', ')}`);
+    }
+
     const adj = buildAdjMap(existing, new Map([[id, dependsOn]]));
     const cycle = detectDependencyCycle(adj);
     if (cycle.hasCycle) {
@@ -736,8 +840,9 @@ export function createTask(workspaceRoot, input = {}) {
         id, parent_id, title, description, task_type, status, priority, size,
         model_hint, depends_on, scope, verification_cmd, acceptance_criteria,
         plan_md, walkthrough_md, followups_json, subagent_id, subagent_role,
-        worktree_branch, locked_scope, approved_by_user, position, created_at, updated_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        worktree_branch, locked_scope, approved_by_user, position, created_at, updated_at,
+        started_at, review_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       String(input.parentId || '').trim(),
@@ -763,6 +868,8 @@ export function createTask(workspaceRoot, input = {}) {
       pos,
       now,
       now,
+      status === 'in_progress' || status === 'review' || status === 'done' ? now : 0,
+      status === 'review' ? now : 0,
       status === 'done' ? now : 0
     );
 
@@ -872,6 +979,8 @@ export function decomposeTasks(workspaceRoot, { epic = null, tasks = [], parentI
         });
         if (baseTempId) {
           tempIdResolution.set(baseTempId, implId);
+          tempIdResolution.set(`${baseTempId}:design`, designId);
+          tempIdResolution.set(`${baseTempId}:impl`, implId);
         }
       } else {
         const taskType = ORCH_TYPES.includes(rawType) ? rawType : 'feature';
@@ -894,10 +1003,18 @@ export function decomposeTasks(workspaceRoot, { epic = null, tasks = [], parentI
       }
     }
 
-    // Step 2: Resolve dependencies across tempIds and check DAG cycles
+    // Step 2: Resolve dependencies across tempIds, validate existence, and check DAG cycles
+    const allKnownIds = new Set(existing.map(t => t.id));
+    if (effectiveParentId) allKnownIds.add(effectiveParentId);
+    for (const item of expandedItems) allKnownIds.add(item._allocatedId);
+
     const overrideDeps = new Map();
     const resolvedItems = expandedItems.map(item => {
       const deps = item._rawDeps.map(d => tempIdResolution.get(d) || d);
+      const missing = deps.filter(d => !allKnownIds.has(d));
+      if (missing.length > 0) {
+        throw new Error(`拆解任务「${item.title}」引用了不存在的前置依赖: ${missing.join(', ')}`);
+      }
       overrideDeps.set(item._allocatedId, deps);
       return { ...item, _resolvedDeps: deps };
     });
@@ -953,6 +1070,30 @@ export function decomposeTasks(workspaceRoot, { epic = null, tasks = [], parentI
       createdIds.push(item._allocatedId);
     }
 
+    // Collect non-fatal scope warnings to guide the coordinator
+    const warnings = [];
+    const atomicCreated = resolvedItems.filter(it => it.taskType !== 'epic');
+    for (const it of atomicCreated) {
+      const sc = normalizeStringArray(it.scope);
+      if (sc.length === 0) {
+        warnings.push(`任务 ${it._allocatedId}「${it.title}」未声明 scope，调度时将按独占串行处理以防文件冲突`);
+      }
+    }
+    for (let i = 0; i < atomicCreated.length; i++) {
+      const a = atomicCreated[i];
+      const scA = normalizeStringArray(a.scope);
+      if (scA.length === 0) continue;
+      for (let j = i + 1; j < atomicCreated.length; j++) {
+        const b = atomicCreated[j];
+        const scB = normalizeStringArray(b.scope);
+        if (scB.length === 0) continue;
+        const linked = a._resolvedDeps.includes(b._allocatedId) || b._resolvedDeps.includes(a._allocatedId);
+        if (!linked && scopesOverlap(scA, scB)) {
+          warnings.push(`任务 ${a._allocatedId} 与 ${b._allocatedId} 的 scope 存在重叠且无依赖顺序，调度器将自动串行防冲突`);
+        }
+      }
+    }
+
     const rev = bumpRevision(db);
     db.exec('COMMIT');
     touchSignal(root, rev, `decompose:${createdIds.length}`);
@@ -961,6 +1102,7 @@ export function decomposeTasks(workspaceRoot, { epic = null, tasks = [], parentI
       workspaceRoot: root,
       epicId: effectiveParentId || null,
       createdIds,
+      warnings,
       board: getBoardState(root)
     };
   } catch (err) {
@@ -1009,6 +1151,11 @@ export function updateTask(workspaceRoot, taskId, patch = {}, { author = 'agent'
     const nextBranch = patch.worktreeBranch !== undefined ? String(patch.worktreeBranch).trim() : current.worktreeBranch;
 
     if (patch.dependsOn !== undefined) {
+      const existingIdSet = new Set(existing.map(t => t.id));
+      const missingDeps = nextDeps.filter(d => d !== cleanId && !existingIdSet.has(d));
+      if (missingDeps.length > 0) {
+        throw new Error(`前置依赖不存在: ${missingDeps.join(', ')}`);
+      }
       const adj = buildAdjMap(existing, new Map([[cleanId, nextDeps]]));
       const cycle = detectDependencyCycle(adj);
       if (cycle.hasCycle) {
@@ -1018,6 +1165,20 @@ export function updateTask(workspaceRoot, taskId, patch = {}, { author = 'agent'
 
     let requestedStatus = patch.status && ORCH_STATUSES.includes(patch.status) ? patch.status : current.status;
     const isStatusTransition = requestedStatus !== current.status;
+
+    // Supervised review lock protection: agents cannot alter locked scope or bypass review without user approval
+    if (mode === 'supervised' && current.status === 'review' && current.lockedScope && !approvedByUser) {
+      if (patch.scope !== undefined) {
+        const curScopeSig = [...current.scope].map(normalizeScopePath).sort().join('|');
+        const nextScopeSig = [...nextScope].map(normalizeScopePath).sort().join('|');
+        if (curScopeSig !== nextScopeSig) {
+          throw new Error('监督模式锁定保护：待查收 (Review) 期间禁止修改任务 scope');
+        }
+      }
+      if (patch.status !== undefined && requestedStatus !== 'review') {
+        throw new Error('监督模式锁定保护：任务处于待查收锁定状态，需人工批准或退回后才能变更状态');
+      }
+    }
 
     // Pre-execution & completion verification gate for non-epic atomic tasks
     if (
@@ -1056,10 +1217,21 @@ export function updateTask(workspaceRoot, taskId, patch = {}, { author = 'agent'
     const nextLocked = requestedStatus === 'review' ? (mode === 'supervised' ? 1 : 0) : 0;
 
     const now = Date.now();
+    const nextStartedAt = requestedStatus === 'in_progress'
+      ? (current.startedAt || now)
+      : (current.startedAt || ((requestedStatus === 'review' || requestedStatus === 'done') ? now : 0));
+    const nextReviewAt = requestedStatus === 'review'
+      ? (current.status === 'review' && current.reviewAt ? current.reviewAt : now)
+      : ((requestedStatus === 'todo' || requestedStatus === 'in_progress') ? 0 : current.reviewAt);
     const nextCompletedAt = requestedStatus === 'done'
       ? (current.completedAt || now)
       : (requestedStatus === 'archived' ? current.completedAt : 0);
     const nextPos = patch.position !== undefined ? Number(patch.position) || 0 : current.position;
+
+    // Optional automated scope boundary check when changedFiles is provided
+    const scopeCheck = (Array.isArray(patch.changedFiles) && patch.changedFiles.length > 0 && nextScope.length > 0)
+      ? verifyTaskScope(nextScope, patch.changedFiles)
+      : { ok: true, outOfScopeFiles: [], checkedCount: 0 };
 
     db.prepare(`
       UPDATE tasks SET
@@ -1067,16 +1239,28 @@ export function updateTask(workspaceRoot, taskId, patch = {}, { author = 'agent'
         priority = ?, size = ?, model_hint = ?, depends_on = ?, scope = ?,
         verification_cmd = ?, acceptance_criteria = ?, plan_md = ?, walkthrough_md = ?,
         followups_json = ?, subagent_id = ?, subagent_role = ?, worktree_branch = ?,
-        locked_scope = ?, approved_by_user = ?, position = ?, updated_at = ?, completed_at = ?
+        locked_scope = ?, approved_by_user = ?, position = ?, updated_at = ?,
+        started_at = ?, review_at = ?, completed_at = ?
       WHERE id = ?
     `).run(
       nextParent, nextTitle, nextDesc, nextType, requestedStatus,
       nextPriority, nextSize, nextModel, JSON.stringify(nextDeps), JSON.stringify(nextScope),
       nextVerCmd, nextAcc, nextPlan, nextWalk,
       JSON.stringify(nextFollowups), nextSubId, nextSubRole, nextBranch,
-      nextLocked, nextApproved, nextPos, now, nextCompletedAt,
+      nextLocked, nextApproved, nextPos, now,
+      nextStartedAt, nextReviewAt, nextCompletedAt,
       cleanId
     );
+
+    if (!scopeCheck.ok) {
+      appendCommentStmt(db, {
+        taskId: cleanId,
+        kind: 'permission',
+        author: 'system',
+        body: `检测到 ${scopeCheck.outOfScopeFiles.length} 个越出声明 scope 的改动文件：${scopeCheck.outOfScopeFiles.join(', ')}`,
+        meta: { outOfScopeFiles: scopeCheck.outOfScopeFiles }
+      });
+    }
 
     if (patch.planMd !== undefined && patch.planMd !== current.planMd && patch.planMd.trim()) {
       appendCommentStmt(db, { taskId: cleanId, kind: 'plan', author, body: patch.planMd });
@@ -1108,12 +1292,72 @@ export function updateTask(workspaceRoot, taskId, patch = {}, { author = 'agent'
       });
     }
 
+    // Automatic parent Epic lifecycle rollup
+    let autoClosedEpicId = null;
+    let reopenedEpicId = null;
+    if (nextType !== 'epic' && nextParent) {
+      const parentEpic = db.prepare("SELECT id, status, completed_at FROM tasks WHERE id = ? AND task_type = 'epic'").get(nextParent);
+      if (parentEpic) {
+        if (requestedStatus === 'in_progress' && parentEpic.status === 'todo') {
+          db.prepare("UPDATE tasks SET status = 'in_progress', started_at = CASE WHEN started_at > 0 THEN started_at ELSE ? END, updated_at = ? WHERE id = ?").run(now, now, parentEpic.id);
+        } else if (requestedStatus === 'done' && parentEpic.status !== 'done' && parentEpic.status !== 'archived') {
+          const siblings = db.prepare('SELECT id, status FROM tasks WHERE parent_id = ?').all(parentEpic.id);
+          if (siblings.length > 0 && siblings.every(s => s.status === 'done' || s.status === 'archived')) {
+            db.prepare(`
+              UPDATE tasks
+              SET status = 'done', locked_scope = 0, approved_by_user = 1,
+                  completed_at = CASE WHEN completed_at > 0 THEN completed_at ELSE ? END,
+                  updated_at = ?
+              WHERE id = ?
+            `).run(now, now, parentEpic.id);
+            appendCommentStmt(db, {
+              taskId: parentEpic.id,
+              kind: 'system',
+              author: 'system',
+              body: `所有 ${siblings.length} 个子任务已完成，父 Epic 已自动收敛完成。`
+            });
+            autoClosedEpicId = parentEpic.id;
+          }
+        } else if (
+          (requestedStatus === 'todo' || requestedStatus === 'in_progress' || requestedStatus === 'review') &&
+          parentEpic.status === 'done'
+        ) {
+          db.prepare(`
+            UPDATE tasks SET status = 'in_progress', completed_at = 0, approved_by_user = 0, updated_at = ?
+            WHERE id = ?
+          `).run(now, parentEpic.id);
+          appendCommentStmt(db, {
+            taskId: parentEpic.id,
+            kind: 'system',
+            author: 'system',
+            body: `子任务 ${cleanId} 已回到 ${requestedStatus}，父 Epic 自动重新打开为执行中。`
+          });
+          reopenedEpicId = parentEpic.id;
+        }
+      }
+    }
+
     const rev = bumpRevision(db);
     db.exec('COMMIT');
     touchSignal(root, rev, `update:${cleanId}:${requestedStatus}`);
+
+    // Bidirectional sync to product.yaml when an Epic completes or reopens
+    try {
+      if (autoClosedEpicId) syncProductFeatureStatusForEpic(root, autoClosedEpicId, 'done');
+      else if (nextType === 'epic' && requestedStatus === 'done' && current.status !== 'done') {
+        syncProductFeatureStatusForEpic(root, cleanId, 'done');
+      }
+      if (reopenedEpicId) syncProductFeatureStatusForEpic(root, reopenedEpicId, 'in_progress');
+      else if (nextType === 'epic' && requestedStatus === 'in_progress' && current.status === 'done') {
+        syncProductFeatureStatusForEpic(root, cleanId, 'in_progress');
+      }
+    } catch {}
+
     return {
       success: true,
       heldForReview,
+      autoClosedEpicId,
+      outOfScopeFiles: scopeCheck.outOfScopeFiles,
       task: getTaskDetail(root, cleanId, db),
       version: rev
     };
@@ -1141,26 +1385,82 @@ export function approveTask(workspaceRoot, taskId, { note = '' } = {}) {
   return res.task;
 }
 
+export function approveAllReviewTasks(workspaceRoot, { epicId = '', note = '' } = {}) {
+  const board = getBoardState(workspaceRoot, { includeArchived: false });
+  const cleanEpic = sanitizeId(epicId);
+  const targets = (board.tasks || []).filter(t =>
+    t.status === 'review'
+    && t.taskType !== 'epic'
+    && (!cleanEpic || t.parentId === cleanEpic)
+  );
+  const approvedIds = [];
+  const autoClosedEpicIds = [];
+  for (const t of targets) {
+    const res = updateTask(
+      board.workspaceRoot,
+      t.id,
+      { status: 'done' },
+      {
+        author: 'user',
+        approvedByUser: true,
+        extraComment: note
+          ? { kind: 'note', author: 'user', body: `批量批准通过：${note}` }
+          : { kind: 'system', author: 'user', body: '批量人工批准通过，任务已完成并解除文件锁定。' }
+      }
+    );
+    approvedIds.push(t.id);
+    if (res.autoClosedEpicId && !autoClosedEpicIds.includes(res.autoClosedEpicId)) {
+      autoClosedEpicIds.push(res.autoClosedEpicId);
+    }
+  }
+  return {
+    success: true,
+    count: approvedIds.length,
+    approvedIds,
+    autoClosedEpicIds
+  };
+}
+
 export function rejectTask(workspaceRoot, taskId, { reason = '', targetStatus = 'todo' } = {}) {
   const cleanTarget = targetStatus === 'in_progress' ? 'in_progress' : 'todo';
   const { db, workspaceRoot: root } = openDb(workspaceRoot);
   try {
     db.exec('BEGIN IMMEDIATE');
-    const row = db.prepare('SELECT id FROM tasks WHERE id = ?').get(sanitizeId(taskId));
+    const row = db.prepare('SELECT id, parent_id FROM tasks WHERE id = ?').get(sanitizeId(taskId));
     if (!row) throw new Error(`未找到任务: ${taskId}`);
+    const now = Date.now();
     db.prepare(`
       UPDATE tasks SET status = ?, locked_scope = 0, approved_by_user = 0, updated_at = ?
       WHERE id = ?
-    `).run(cleanTarget, Date.now(), row.id);
+    `).run(cleanTarget, now, row.id);
     appendCommentStmt(db, {
       taskId: row.id,
       kind: 'note',
       author: 'user',
-      body: reason ? `已退回 (${cleanTarget})：${reason}` : `已退回至 ${cleanTarget}，解除文件锁。`
+      body: reason ? `已退回 (${cleanTarget})：${reason}` : `已退回至 ${cleanTarget}，解除文件锁。`,
+      meta: { rejected: true, targetStatus: cleanTarget, reason: String(reason || '').trim() }
     });
+    let reopenedEpicId = null;
+    if (row.parent_id) {
+      const parentEpic = db.prepare("SELECT id, status FROM tasks WHERE id = ? AND task_type = 'epic'").get(row.parent_id);
+      if (parentEpic && parentEpic.status === 'done') {
+        db.prepare("UPDATE tasks SET status = 'in_progress', completed_at = 0, approved_by_user = 0, updated_at = ? WHERE id = ?")
+          .run(now, parentEpic.id);
+        appendCommentStmt(db, {
+          taskId: parentEpic.id,
+          kind: 'system',
+          author: 'system',
+          body: `子任务 ${row.id} 已被退回，父 Epic 自动重新打开为执行中。`
+        });
+        reopenedEpicId = parentEpic.id;
+      }
+    }
     const rev = bumpRevision(db);
     db.exec('COMMIT');
     touchSignal(root, rev, `reject:${row.id}`);
+    if (reopenedEpicId) {
+      try { syncProductFeatureStatusForEpic(root, reopenedEpicId, 'in_progress'); } catch {}
+    }
     return getTaskDetail(root, row.id, db);
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch {}
@@ -1174,21 +1474,40 @@ export function requeueTask(workspaceRoot, taskId) {
   const { db, workspaceRoot: root } = openDb(workspaceRoot);
   try {
     db.exec('BEGIN IMMEDIATE');
-    const row = db.prepare('SELECT id, subagent_id FROM tasks WHERE id = ?').get(sanitizeId(taskId));
+    const row = db.prepare('SELECT id, subagent_id, parent_id FROM tasks WHERE id = ?').get(sanitizeId(taskId));
     if (!row) throw new Error(`未找到任务: ${taskId}`);
+    const now = Date.now();
     db.prepare(`
       UPDATE tasks SET status = 'todo', subagent_id = '', locked_scope = 0, approved_by_user = 0, updated_at = ?
       WHERE id = ?
-    `).run(Date.now(), row.id);
+    `).run(now, row.id);
     appendCommentStmt(db, {
       taskId: row.id,
       kind: 'system',
       author: 'user',
       body: `已重置并重新放回待执行队列（原绑定会话: ${row.subagent_id || '无'}）。`
     });
+    let reopenedEpicId = null;
+    if (row.parent_id) {
+      const parentEpic = db.prepare("SELECT id, status FROM tasks WHERE id = ? AND task_type = 'epic'").get(row.parent_id);
+      if (parentEpic && parentEpic.status === 'done') {
+        db.prepare("UPDATE tasks SET status = 'in_progress', completed_at = 0, approved_by_user = 0, updated_at = ? WHERE id = ?")
+          .run(now, parentEpic.id);
+        appendCommentStmt(db, {
+          taskId: parentEpic.id,
+          kind: 'system',
+          author: 'system',
+          body: `子任务 ${row.id} 已重置待执行，父 Epic 自动重新打开为执行中。`
+        });
+        reopenedEpicId = parentEpic.id;
+      }
+    }
     const rev = bumpRevision(db);
     db.exec('COMMIT');
     touchSignal(root, rev, `requeue:${row.id}`);
+    if (reopenedEpicId) {
+      try { syncProductFeatureStatusForEpic(root, reopenedEpicId, 'in_progress'); } catch {}
+    }
     return getTaskDetail(root, row.id, db);
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch {}
@@ -1237,22 +1556,25 @@ export function deleteTask(workspaceRoot, taskId) {
   }
 }
 
-export function assignSubagent(workspaceRoot, { taskId, subagentId, role = '', worktreeBranch = 'branch', startRunning = true } = {}) {
+export function assignSubagent(workspaceRoot, { taskId, subagentId, role = '', worktreeBranch = 'branch', modelHint = '', model = '', startRunning = true } = {}) {
   const cleanId = sanitizeId(taskId);
   const cleanSub = sanitizeId(subagentId);
   if (!cleanId || !cleanSub) throw new Error('必须提供有效的 taskId 与 subagentId');
+  const resolvedModel = String(modelHint || model || '').trim();
   const patch = {
     subagentId: cleanSub,
     subagentRole: String(role || '').trim(),
     worktreeBranch: String(worktreeBranch || 'branch').trim()
   };
+  if (resolvedModel) patch.modelHint = resolvedModel;
   if (startRunning) patch.status = 'in_progress';
+  const modelText = resolvedModel ? `，模型: ${resolvedModel}` : '';
   return updateTask(workspaceRoot, cleanId, patch, {
     author: 'coordinator',
     extraComment: {
       kind: 'system',
       author: 'coordinator',
-      body: `已派发子代理 ${role || cleanSub}（会话 ${cleanSub.slice(0, 8)}，隔离模式: ${patch.worktreeBranch}）`
+      body: `已派发子代理 ${role || cleanSub}（会话 ${cleanSub.slice(0, 8)}${modelText}，隔离模式: ${patch.worktreeBranch}）`
     }
   });
 }
@@ -1267,7 +1589,18 @@ export function addComment(workspaceRoot, { taskId, kind = 'note', author = 'age
     db.exec('BEGIN IMMEDIATE');
     const exists = db.prepare('SELECT id FROM tasks WHERE id = ?').get(cleanId);
     if (!exists) throw new Error(`未找到任务: ${cleanId}`);
-    appendCommentStmt(db, { taskId: cleanId, kind, author, body: cleanBody, meta });
+    const nextMeta = (meta && typeof meta === 'object') ? { ...meta } : {};
+    if (kind === 'review') {
+      if (nextMeta.verdict && !REVIEW_VERDICTS.includes(nextMeta.verdict)) {
+        delete nextMeta.verdict;
+      }
+      const existingCnt = Number(
+        db.prepare("SELECT COUNT(*) AS cnt FROM comments WHERE task_id = ? AND kind = 'review'").get(cleanId)?.cnt
+      ) || 0;
+      const parsedRound = Number(nextMeta.round);
+      nextMeta.round = Number.isInteger(parsedRound) && parsedRound > 0 ? parsedRound : (existingCnt + 1);
+    }
+    appendCommentStmt(db, { taskId: cleanId, kind, author, body: cleanBody, meta: nextMeta });
     db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(Date.now(), cleanId);
     const rev = bumpRevision(db);
     db.exec('COMMIT');
@@ -1340,7 +1673,33 @@ export function addAttachment(workspaceRoot, { taskId, filename = 'paste.png', m
   }
 }
 
-function readTaskDetailFromDb(db, cleanId) {
+export function deleteAttachment(workspaceRoot, { taskId, attachmentId } = {}) {
+  const cleanTaskId = sanitizeId(taskId);
+  const cleanAttId = sanitizeId(attachmentId);
+  if (!cleanTaskId || !cleanAttId) throw new Error('非法的任务 ID 或附件 ID');
+
+  const { db, workspaceRoot: root } = openDb(workspaceRoot);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const row = db.prepare('SELECT id, rel_path FROM attachments WHERE id = ? AND task_id = ?').get(cleanAttId, cleanTaskId);
+    if (!row) throw new Error(`未找到附件: ${cleanAttId}`);
+    db.prepare('DELETE FROM attachments WHERE id = ?').run(cleanAttId);
+    db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(Date.now(), cleanTaskId);
+    const rev = bumpRevision(db);
+    db.exec('COMMIT');
+    const full = path.join(getOrchDir(root), row.rel_path);
+    try { if (fs.existsSync(full)) fs.unlinkSync(full); } catch {}
+    touchSignal(root, rev, `attachment_delete:${cleanTaskId}`);
+    return getTaskDetail(root, cleanTaskId, db);
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  } finally {
+    db.close();
+  }
+}
+
+function readTaskDetailFromDb(db, cleanId, root = '') {
   const allTasks = loadAllTasksRaw(db);
   const { tasks: enriched } = computeDagInsights(allTasks);
   const task = enriched.find(t => t.id === cleanId);
@@ -1356,6 +1715,42 @@ function readTaskDetailFromDb(db, cleanId) {
     createdAt: Number(c.created_at) || 0
   }));
 
+  const orchDir = root ? getOrchDir(root) : '';
+  const attachments = db.prepare('SELECT * FROM attachments WHERE task_id = ? ORDER BY created_at ASC, id ASC').all(cleanId).map(a => {
+    const byteSize = Number(a.byte_size) || 0;
+    const mimeType = a.mime_type || 'image/png';
+    let dataUrl = '';
+    let missing = false;
+    if (orchDir && a.rel_path) {
+      const fullPath = path.resolve(orchDir, a.rel_path);
+      if (fullPath.startsWith(path.resolve(orchDir))) {
+        if (fs.existsSync(fullPath)) {
+          if (byteSize <= MAX_INLINE_ATTACHMENT_BYTES) {
+            try {
+              const buf = fs.readFileSync(fullPath);
+              if (buf.length <= MAX_INLINE_ATTACHMENT_BYTES) {
+                dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+              }
+            } catch {}
+          }
+        } else {
+          missing = true;
+        }
+      }
+    }
+    return {
+      id: a.id,
+      taskId: a.task_id,
+      filename: a.filename,
+      mimeType,
+      relPath: a.rel_path,
+      byteSize,
+      createdAt: Number(a.created_at) || 0,
+      dataUrl,
+      missing
+    };
+  });
+
   const dependents = enriched.filter(t => t.dependsOn.includes(cleanId)).map(t => ({
     id: t.id, title: t.title, status: t.status
   }));
@@ -1370,7 +1765,7 @@ function readTaskDetailFromDb(db, cleanId) {
   return {
     ...task,
     comments,
-    attachments: [],
+    attachments,
     dependencies,
     dependents,
     children
@@ -1380,12 +1775,13 @@ function readTaskDetailFromDb(db, cleanId) {
 export function getTaskDetail(workspaceRoot, taskId, existingDb = null) {
   const cleanId = sanitizeId(taskId);
   if (!cleanId) throw new Error('非法的任务 ID');
+  const root = resolveWorkspaceRoot(workspaceRoot);
   if (existingDb) {
-    return readTaskDetailFromDb(existingDb, cleanId);
+    return readTaskDetailFromDb(existingDb, cleanId, root);
   }
-  return withReadOnlyDb(workspaceRoot, (db) => {
+  return withReadOnlyDb(root, (db, resolvedRoot) => {
     if (!db) throw new Error('当前工作区尚未初始化编排任务库');
-    return readTaskDetailFromDb(db, cleanId);
+    return readTaskDetailFromDb(db, cleanId, resolvedRoot);
   });
 }
 
@@ -1423,25 +1819,85 @@ export function setBoardMode(workspaceRoot, { mode, maxConcurrency } = {}) {
  * and serialization for `large` / `migration` tasks).
  */
 export function pollOrchestrator(workspaceRoot) {
-  const board = getBoardState(workspaceRoot, { includeArchived: false });
+  const board = getBoardState(workspaceRoot, { includeArchived: true });
   const tasks = board.tasks || [];
+  const allById = new Map([...tasks, ...(board.archivedTasks || [])].map(t => [t.id, t]));
   const mode = board.mode || 'supervised';
   const maxConcurrency = board.maxConcurrency || 4;
+  let maxReviewRounds = 3;
 
-  const running = tasks.filter(t => t.status === 'in_progress');
-  const reviewPending = tasks.filter(t => t.status === 'review');
+  // Exclude Epics from concurrency slots and exclusive locks (Epics are containers with size='large')
+  const running = tasks.filter(t => t.status === 'in_progress' && t.taskType !== 'epic');
+  const reviewPending = tasks.filter(t => t.status === 'review' && t.taskType !== 'epic');
   const hasExclusiveRunning = running.some(t => t.size === 'large' || t.taskType === 'migration');
 
-  // Active file-scope locks: running tasks + supervised review tasks
+  // Active file-scope locks: running atomic tasks + supervised review atomic tasks
   const lockedScopes = [];
+  const unscopedLockIds = [];
   for (const t of running) {
     if (t.scope.length > 0) lockedScopes.push({ id: t.id, scope: t.scope });
+    else unscopedLockIds.push(t.id);
   }
   if (mode === 'supervised') {
     for (const t of reviewPending) {
       if (t.scope.length > 0) lockedScopes.push({ id: t.id, scope: t.scope });
+      else unscopedLockIds.push(t.id);
     }
   }
+  const hasUnscopedLock = unscopedLockIds.length > 0;
+
+  // Fetch latest rejection feedback, review comment, and max_review_rounds in one read-only pass
+  const latestRejectByTask = new Map();
+  const latestReviewByTask = new Map();
+  if (board.exists) {
+    withReadOnlyDb(board.workspaceRoot, (db) => {
+      if (!db) return;
+      maxReviewRounds = Math.max(1, parseInt(getMetaValue(db, 'max_review_rounds', '3'), 10) || 3);
+      const rows = db.prepare(`
+        SELECT task_id, kind, author, body, meta_json, created_at
+        FROM comments
+        WHERE kind IN ('note', 'review')
+        ORDER BY created_at DESC, id DESC
+      `).all();
+      for (const r of rows) {
+        if (r.kind === 'review' && !latestReviewByTask.has(r.task_id)) {
+          const meta = safeJsonParse(r.meta_json, {});
+          latestReviewByTask.set(r.task_id, {
+            round: meta?.round || 1,
+            verdict: meta?.verdict || '',
+            author: r.author,
+            body: r.body,
+            createdAt: Number(r.created_at) || 0
+          });
+        }
+        if (r.kind === 'note' && !latestRejectByTask.has(r.task_id)) {
+          const meta = safeJsonParse(r.meta_json, {});
+          const isReject = Boolean(meta?.rejected) || (r.author === 'user' && String(r.body || '').startsWith('已退回'));
+          if (isReject) {
+            latestRejectByTask.set(r.task_id, {
+              author: r.author,
+              body: r.body,
+              reason: meta?.reason || '',
+              createdAt: Number(r.created_at) || 0
+            });
+          }
+        }
+      }
+    });
+  }
+
+  const buildUpstreamContext = (deps) => (deps || [])
+    .map(d => allById.get(d))
+    .filter(dep => dep && (dep.status === 'done' || dep.status === 'archived'))
+    .map(dep => {
+      const rawWalk = String(dep.walkthroughMd || '').trim();
+      return {
+        id: dep.id,
+        title: dep.title,
+        scope: dep.scope,
+        walkthroughSummary: rawWalk.length > 600 ? `${rawWalk.slice(0, 600)}...` : rawWalk
+      };
+    });
 
   const prioRank = { P0: 0, P1: 1, P2: 2, P3: 3 };
   const candidates = tasks
@@ -1450,10 +1906,14 @@ export function pollOrchestrator(workspaceRoot) {
 
   const parallelBatch = [];
   const skipped = [];
-  const slotsAvailable = hasExclusiveRunning ? 0 : Math.max(0, maxConcurrency - running.length);
+  const slotsAvailable = (hasExclusiveRunning || hasUnscopedLock) ? 0 : Math.max(0, maxConcurrency - running.length);
   const batchScopes = [];
 
   for (const cand of candidates) {
+    if (hasUnscopedLock) {
+      skipped.push({ id: cand.id, title: cand.title, reason: 'unscoped_task_locks_workspace', lockedBy: unscopedLockIds });
+      continue;
+    }
     if (parallelBatch.length >= slotsAvailable) break;
 
     if (cand.depStatus.isBlocked) {
@@ -1465,17 +1925,28 @@ export function pollOrchestrator(workspaceRoot) {
       continue;
     }
 
+    const isUnscoped = cand.scope.length === 0;
     const isExclusive = cand.size === 'large' || cand.taskType === 'migration';
+    if (isUnscoped && (running.length > 0 || parallelBatch.length > 0 || (mode === 'supervised' && reviewPending.length > 0))) {
+      skipped.push({ id: cand.id, title: cand.title, reason: 'empty_scope_requires_exclusive' });
+      continue;
+    }
     if (isExclusive && (running.length > 0 || parallelBatch.length > 0)) {
       skipped.push({ id: cand.id, title: cand.title, reason: 'exclusive_task_waits_for_idle' });
       continue;
     }
 
-    const conflicts = findOverlapPeers(cand.scope, [...lockedScopes, ...batchScopes]);
-    if (conflicts.length > 0) {
-      skipped.push({ id: cand.id, title: cand.title, reason: 'scope_conflict', conflictsWith: conflicts });
-      continue;
+    if (!isUnscoped) {
+      const conflicts = findOverlapPeers(cand.scope, [...lockedScopes, ...batchScopes]);
+      if (conflicts.length > 0) {
+        skipped.push({ id: cand.id, title: cand.title, reason: 'scope_conflict', conflictsWith: conflicts });
+        continue;
+      }
     }
+
+    const revSum = latestReviewByTask.get(cand.id) || null;
+    const reviewRounds = revSum?.round || 0;
+    const needsEscalation = Boolean(revSum && revSum.verdict === 'changes_requested' && reviewRounds >= maxReviewRounds);
 
     parallelBatch.push({
       id: cand.id,
@@ -1489,13 +1960,32 @@ export function pollOrchestrator(workspaceRoot) {
       scope: cand.scope,
       verificationCmd: cand.verificationCmd,
       acceptanceCriteria: cand.acceptanceCriteria,
-      worktreeBranch: cand.worktreeBranch || 'branch'
+      worktreeBranch: cand.worktreeBranch || 'branch',
+      subagentId: cand.subagentId || '',
+      subagentRole: cand.subagentRole || '',
+      walkthroughMd: cand.walkthroughMd || '',
+      lastRejectComment: latestRejectByTask.get(cand.id) || null,
+      reviewSummary: revSum,
+      reviewRounds,
+      needsEscalation,
+      upstreamContext: buildUpstreamContext(cand.dependsOn)
     });
-    if (cand.scope.length > 0) {
+    if (!isUnscoped) {
       batchScopes.push({ id: cand.id, scope: cand.scope });
     }
-    if (isExclusive) break;
+    if (isExclusive || isUnscoped) break;
   }
+
+  const epicsReadyToClose = tasks
+    .filter(t =>
+      t.taskType === 'epic'
+      && t.status !== 'done'
+      && t.status !== 'archived'
+      && t.childSummary
+      && t.childSummary.total > 0
+      && t.childSummary.done === t.childSummary.total
+    )
+    .map(e => ({ id: e.id, title: e.title, totalChildren: e.childSummary.total }));
 
   let productSummary = null;
   try {
@@ -1513,23 +2003,40 @@ export function pollOrchestrator(workspaceRoot) {
     version: board.version,
     mode,
     maxConcurrency,
+    maxReviewRounds,
     counts: board.counts,
     hasExclusiveRunning,
-    inProgress: running.map(t => ({
-      id: t.id,
-      title: t.title,
-      subagentId: t.subagentId,
-      subagentRole: t.subagentRole,
-      scope: t.scope,
-      updatedAt: t.updatedAt
-    })),
+    hasUnscopedLock,
+    inProgress: running.map(t => {
+      const revSum = latestReviewByTask.get(t.id) || null;
+      const reviewRounds = revSum?.round || 0;
+      return {
+        id: t.id,
+        title: t.title,
+        subagentId: t.subagentId,
+        subagentRole: t.subagentRole,
+        modelHint: t.modelHint,
+        scope: t.scope,
+        reviewSummary: revSum,
+        reviewRounds,
+        needsEscalation: Boolean(revSum && revSum.verdict === 'changes_requested' && reviewRounds >= maxReviewRounds),
+        startedAt: t.startedAt,
+        updatedAt: t.updatedAt
+      };
+    }),
     reviewPending: reviewPending.map(t => ({
       id: t.id,
       title: t.title,
+      subagentId: t.subagentId,
+      modelHint: t.modelHint,
       scope: t.scope,
       lockedScope: t.lockedScope,
-      walkthroughMd: t.walkthroughMd
+      walkthroughMd: t.walkthroughMd,
+      reviewSummary: latestReviewByTask.get(t.id) || null,
+      reviewAt: t.reviewAt
     })),
+    zombies: [],
+    epicsReadyToClose,
     parallelBatch,
     skipped,
     productSummary
@@ -1618,8 +2125,31 @@ export function parseProductYaml(rawText) {
   const tree = { product: '', vision: '', features: [] };
   const listStack = [{ indent: -1, list: tree.features }];
   let currentItem = null;
+  let blockScalar = null; // { target, key, baseIndent, folded, lines }
+
+  const flushBlockScalar = () => {
+    if (!blockScalar) return;
+    const joined = blockScalar.folded
+      ? blockScalar.lines.join(' ').replace(/\s+/g, ' ').trim()
+      : blockScalar.lines.join('\n').trim();
+    blockScalar.target[blockScalar.key] = joined;
+    blockScalar = null;
+  };
 
   for (const rawLine of lines) {
+    if (blockScalar) {
+      const nonSpace = rawLine.search(/\S/);
+      if (nonSpace === -1) {
+        blockScalar.lines.push('');
+        continue;
+      }
+      if (nonSpace > blockScalar.baseIndent) {
+        blockScalar.lines.push(rawLine.slice(blockScalar.baseIndent + 1).trim());
+        continue;
+      }
+      flushBlockScalar();
+    }
+
     const strippedComment = stripYamlCommentOutsideQuotes(rawLine);
     if (!strippedComment.trim() || strippedComment.trim().startsWith('#')) continue;
     const indent = strippedComment.search(/\S/);
@@ -1630,8 +2160,13 @@ export function parseProductYaml(rawText) {
       if (m) {
         const [, key, rest] = m;
         if (key === 'product') tree.product = unquoteYaml(rest);
-        else if (key === 'vision') tree.vision = unquoteYaml(rest);
-        else if (key === 'features') {
+        else if (key === 'vision') {
+          if (rest === '|' || rest === '>' || rest === '|-' || rest === '>-') {
+            blockScalar = { target: tree, key: 'vision', baseIndent: indent, folded: rest.startsWith('>'), lines: [] };
+          } else {
+            tree.vision = unquoteYaml(rest);
+          }
+        } else if (key === 'features') {
           listStack.length = 1;
           currentItem = null;
         }
@@ -1673,13 +2208,18 @@ export function parseProductYaml(rawText) {
       const [, k, v] = kv;
       if (k === 'children') {
         if (!Array.isArray(currentItem.children)) currentItem.children = [];
-        listStack.push({ indent, list: currentItem.children });
+        if (v.trim() !== '[]') {
+          listStack.push({ indent, list: currentItem.children });
+        }
+      } else if (k === 'description' && (v === '|' || v === '>' || v === '|-' || v === '>-')) {
+        blockScalar = { target: currentItem, key: 'description', baseIndent: indent, folded: v.startsWith('>'), lines: [] };
       } else if (k === 'id' || k === 'name' || k === 'status' || k === 'epic_id' || k === 'description') {
         currentItem[k] = unquoteYaml(v);
       }
     }
   }
 
+  flushBlockScalar();
   return normalizeProductTree(tree, '');
 }
 
@@ -1786,6 +2326,33 @@ export function getProductTree(workspaceRoot) {
   };
 }
 
+function syncProductFeatureStatusForEpic(workspaceRoot, epicId, targetStatus) {
+  const cleanEpicId = sanitizeId(epicId);
+  if (!cleanEpicId || !['planned', 'in_progress', 'done'].includes(targetStatus)) return false;
+  const root = resolveWorkspaceRoot(workspaceRoot);
+  const yamlPath = resolveProductYamlPath(root);
+  if (!fs.existsSync(yamlPath)) return false;
+
+  const tree = parseProductYaml(fs.readFileSync(yamlPath, 'utf8'));
+  let changed = false;
+  const updateNodes = (nodes) => {
+    for (const n of (nodes || [])) {
+      if (n.epic_id === cleanEpicId && n.status !== targetStatus) {
+        n.status = targetStatus;
+        changed = true;
+      }
+      if (Array.isArray(n.children) && n.children.length > 0) {
+        updateNodes(n.children);
+      }
+    }
+  };
+  updateNodes(tree.features);
+  if (changed) {
+    fs.writeFileSync(yamlPath, serializeProductYaml(tree), 'utf8');
+  }
+  return changed;
+}
+
 export function saveProductTree(workspaceRoot, payload = {}) {
   const root = resolveWorkspaceRoot(workspaceRoot);
   const yamlPath = resolveProductYamlPath(root);
@@ -1797,7 +2364,11 @@ export function saveProductTree(workspaceRoot, payload = {}) {
     : normalizeProductTree(payload.tree || payload, path.basename(root));
 
   fs.writeFileSync(yamlPath, serializeProductYaml(tree), 'utf8');
-  touchSignal(root, 0, 'product_tree_saved');
+  let currentRev = 0;
+  try {
+    currentRev = withReadOnlyDb(root, (db) => (db ? (parseInt(getMetaValue(db, 'rev', '0'), 10) || 0) : 0));
+  } catch {}
+  touchSignal(root, currentRev, 'product_tree_saved', { preserveRev: true });
   return getProductTree(root);
 }
 
@@ -1819,14 +2390,16 @@ export function spawnEpicFromFeature(workspaceRoot, featureId) {
     return { alreadyLinked: true, epicId: matched.epic_id, product: current };
   }
 
+  const desc = matched.description || `来自产品树节点 ${matched.id}`;
   const created = createTask(root, {
     title: matched.name,
-    description: matched.description || `来自产品树节点 ${matched.id}`,
+    description: desc,
+    planMd: `### 产品特性目标\n\n${desc}`,
     taskType: 'epic',
     priority: 'P1',
     size: 'large',
     verificationCmd: `验证产品特性「${matched.name}」所有子任务验收通过`,
-    acceptanceCriteria: matched.description || `完成 ${matched.name} 相关功能实现与验证`
+    acceptanceCriteria: desc
   });
 
   matched.epic_id = created.id;

@@ -25,6 +25,17 @@ export function createOrchBoard(ctx) {
     migration: '迁移'
   };
 
+  function fmtElapsed(startMs, endMs) {
+    const ms = Math.max(0, (Number(endMs) || Date.now()) - (Number(startMs) || 0));
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    const remMin = min % 60;
+    return remMin > 0 ? `${hr}h${remMin}m` : `${hr}h`;
+  }
+
   function buildCardSignature(t, mode) {
     const tel = t.telemetry || {};
     const dep = t.depStatus || {};
@@ -42,6 +53,8 @@ export function createOrchBoard(ctx) {
       t.lockedScope ? 1 : 0,
       t.hasVerification ? 1 : 0,
       t.commentCount || 0,
+      t.attachmentCount || 0,
+      t.reviewSummary ? `${t.reviewSummary.round}:${t.reviewSummary.verdict}` : '',
       t.subagentId || '',
       t.zombieAlert ? 1 : 0,
       dep.doneDeps || 0,
@@ -56,6 +69,9 @@ export function createOrchBoard(ctx) {
       tel.currentModel || '',
       tel.latestContextTokens || 0,
       tel.estimatedCostFormatted || '',
+      t.epicCostFormatted || '',
+      t.startedAt || 0,
+      t.completedAt || 0,
       expandedDoneEpics.has(t.id) ? 1 : 0,
       (t._doneChildren || []).map(c => `${c.id}:${c.title}:${c.telemetry?.estimatedCostFormatted || ''}:${c.updatedAt || 0}`).join(','),
       mode
@@ -65,12 +81,14 @@ export function createOrchBoard(ctx) {
   function filterTasks(tasks, filters) {
     const q = String(filters.query || '').trim().toLowerCase();
     const kind = filters.kind || 'all';
+    const epicId = filters.epicId || '';
     const prio = filters.priority || '';
     const model = filters.model || '';
 
     return (tasks || []).filter(t => {
       if (kind === 'epics' && t.taskType !== 'epic') return false;
       if (kind === 'atomic' && t.taskType === 'epic') return false;
+      if (epicId && t.id !== epicId && t.parentId !== epicId) return false;
       if (prio && t.priority !== prio) return false;
       const effModel = t.telemetry?.currentModel || t.modelHint || '';
       if (model && effModel !== model) return false;
@@ -92,19 +110,10 @@ export function createOrchBoard(ctx) {
     const modelName = tel?.currentModel || t.modelHint || '';
     const scopeList = Array.isArray(t.scope) ? t.scope : [];
 
-    // Status & alert pills
+    // Status & alert pills (use server-computed numeric Epic cost rollup across all statuses)
     const headBadges = [];
     const doneChildren = Array.isArray(t._doneChildren) ? t._doneChildren : [];
-    let effectiveCostLabel = tel?.estimatedCostFormatted || '';
-    if (!effectiveCostLabel && doneChildren.length > 0) {
-      let sumCost = 0;
-      for (const c of doneChildren) {
-        const raw = String(c.telemetry?.estimatedCostFormatted || '').replace(/[^0-9.]/g, '');
-        const v = Number(raw);
-        if (Number.isFinite(v) && v > 0) sumCost += v;
-      }
-      if (sumCost > 0) effectiveCostLabel = `$${sumCost.toFixed(2)}`;
-    }
+    const effectiveCostLabel = tel?.estimatedCostFormatted || (isEpic ? (t.epicCostFormatted || '') : '');
     if (effectiveCostLabel) {
       headBadges.push(`<span class="badge badge-secondary mono task-cost-badge">${esc(effectiveCostLabel)}</span>`);
     }
@@ -214,7 +223,18 @@ export function createOrchBoard(ctx) {
     }
     if (modelName && !tel) metaParts.push(`<span>${esc(modelName)}</span>`);
     if (t.size === 'large' || t.taskType === 'migration') metaParts.push('<span>串行</span>');
+    if (t.reviewSummary) {
+      const rv = t.reviewSummary;
+      const vCls = rv.verdict === 'pass' ? 'orch-text-done' : (rv.verdict === 'changes_requested' ? 'orch-text-review' : '');
+      const vTxt = rv.verdict === 'pass' ? '通过' : (rv.verdict === 'changes_requested' ? '需修改' : '');
+      metaParts.push(`<span class="${vCls}">审#${rv.round}${vTxt ? ` ${vTxt}` : ''}</span>`);
+    }
     if (t.commentCount > 0) metaParts.push(`<span>${t.commentCount} 评论</span>`);
+    if (t.attachmentCount > 0) metaParts.push(`<span>${t.attachmentCount} 附件</span>`);
+    if (t.startedAt > 0 && (isRunning || isReview || t.status === 'done')) {
+      const endRef = t.completedAt > 0 ? t.completedAt : (isReview && t.reviewAt > 0 ? t.reviewAt : Date.now());
+      metaParts.push(`<span data-tip="执行耗时">耗时 ${esc(fmtElapsed(t.startedAt, endRef))}</span>`);
+    }
 
     return `
       <div class="orch-card-top">
@@ -389,6 +409,22 @@ export function createOrchBoard(ctx) {
     const mode = board.mode || 'supervised';
     const tasks = board.tasks || [];
 
+    // Populate Epic filter choices dynamically without resetting selection
+    const epicSel = $('orch-epic-filter');
+    if (epicSel) {
+      const epics = tasks.filter(t => t.taskType === 'epic');
+      const prevEpic = filters?.epicId || epicSel.value || '';
+      const epicSig = epics.map(e => `${e.id}:${e.title}`).join('|');
+      if (epicSel.dataset.epicsSig !== epicSig) {
+        epicSel.dataset.epicsSig = epicSig;
+        epicSel.innerHTML = '<option value="">全部 Epic</option>' +
+          epics.map(e => `<option value="${esc(e.id)}">${esc(e.id)} · ${esc(e.title)}</option>`).join('');
+      }
+      const validEpic = epics.some(e => e.id === prevEpic) ? prevEpic : '';
+      epicSel.value = validEpic;
+      if (filters && filters.epicId !== validEpic) filters.epicId = validEpic;
+    }
+
     // Populate model filter choices dynamically without resetting selection
     const modelSel = $('orch-model-filter');
     if (modelSel) {
@@ -450,6 +486,10 @@ export function createOrchBoard(ctx) {
       const colEl = $(`orch-col-${st}`);
       const list = st === 'done' ? doneDisplay : byCol[st];
       reconcileColumn(colEl, list, mode, EMPTY_HINTS[st], EMPTY_ICONS[st]);
+    }
+    const approveAllBtn = $('orch-approve-all-btn');
+    if (approveAllBtn) {
+      approveAllBtn.hidden = byCol.review.filter(t => t.taskType !== 'epic').length === 0;
     }
 
     // Update top filter stats strip
