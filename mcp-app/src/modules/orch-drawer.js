@@ -11,6 +11,7 @@ export function createOrchDrawer(ctx) {
   let activeDrawerTab = 'plan'; // plan | walkthrough | comments
   let isEditingPlan = false;
   let confirmDeleteTaskId = '';
+  let confirmArchiveDeleteId = '';
   let pendingRejectTaskId = '';
   let productMode = 'tree'; // tree | yaml
   let productState = null;
@@ -28,11 +29,65 @@ export function createOrchDrawer(ctx) {
   const COMMENT_KIND_LABELS = {
     plan: 'Plan',
     walkthrough: 'Walkthrough',
+    review: 'Review',
     question: 'Question',
     permission: 'Permission',
     note: 'Note',
     system: 'System'
   };
+
+  function fmtByteSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  }
+
+  function fmtDuration(startMs, endMs) {
+    const ms = Math.max(0, (Number(endMs) || Date.now()) - (Number(startMs) || 0));
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec} 秒`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} 分钟`;
+    const hr = Math.floor(min / 60);
+    const remMin = min % 60;
+    return remMin > 0 ? `${hr} 小时 ${remMin} 分` : `${hr} 小时`;
+  }
+
+  async function uploadImageFile(file) {
+    if (!file || !activeTaskId) return;
+    const allowed = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+    const mimeType = String(file.type || 'image/png').toLowerCase();
+    if (!allowed.includes(mimeType)) {
+      showToast(`不支持的图片格式: ${mimeType || '未知'}`, 'error');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('图片体积不能超过 5MB', 'error');
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.readAsDataURL(file);
+      });
+      const res = await callTool('app_orch_mutate_task', {
+        workspaceRoot: ctx.getWorkspaceRoot(),
+        action: 'add_attachment',
+        taskId: activeTaskId,
+        filename: file.name || `paste-${Date.now()}.png`,
+        mimeType,
+        base64Data: dataUrl
+      });
+      if (res.board) ctx.applyBoardPayload(res.board);
+      if (res.task) renderTaskDrawer(res.task);
+      showToast('图片附件已上传', 'ok');
+    } catch (err) {
+      showToast(`上传附件失败: ${err.message}`, 'error');
+    }
+  }
 
   function renderMarkdownSafe(mdText) {
     const raw = String(mdText || '').trim();
@@ -184,6 +239,27 @@ export function createOrchDrawer(ctx) {
           }
           return;
         }
+        const delAttBtn = e.target.closest('[data-dr-del-att]');
+        if (delAttBtn && activeTaskId) {
+          try {
+            const res = await callTool('app_orch_mutate_task', {
+              workspaceRoot: ctx.getWorkspaceRoot(),
+              action: 'delete_attachment',
+              taskId: activeTaskId,
+              attachmentId: delAttBtn.dataset.drDelAtt
+            });
+            if (res.board) ctx.applyBoardPayload(res.board);
+            if (res.task) renderTaskDrawer(res.task);
+            showToast('附件已移除', 'ok');
+          } catch (err) {
+            showToast(`移除附件失败: ${err.message}`, 'error');
+          }
+          return;
+        }
+        if (e.target.closest('[data-dr-pick-att]')) {
+          $('orch-dr-att-file')?.click();
+          return;
+        }
         if (e.target.closest('[data-dr-delete]')) {
           if (confirmDeleteTaskId !== activeTaskId) {
             confirmDeleteTaskId = activeTaskId;
@@ -209,6 +285,12 @@ export function createOrchDrawer(ctx) {
       });
 
       taskDlg.addEventListener('change', async (e) => {
+        if (e.target.id === 'orch-dr-att-file') {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) await uploadImageFile(file);
+          return;
+        }
         const statusSel = e.target.closest('#orch-dr-status-sel');
         if (statusSel && activeTaskId) {
           try {
@@ -219,6 +301,18 @@ export function createOrchDrawer(ctx) {
             await openTaskDrawer(activeTaskId, { keepOpen: true });
           }
         }
+      });
+
+      taskDlg.addEventListener('paste', async (e) => {
+        if (!activeTaskId || !taskDlg.open) return;
+        const items = Array.from(e.clipboardData?.items || []);
+        const imgItem = items.find(it => it.kind === 'file' && it.type.startsWith('image/'));
+        if (!imgItem) return;
+        const file = imgItem.getAsFile();
+        if (!file) return;
+        e.preventDefault();
+        activeDrawerTab = 'comments';
+        await uploadImageFile(file);
       });
 
       taskDlg.addEventListener('submit', async (e) => {
@@ -459,11 +553,18 @@ export function createOrchDrawer(ctx) {
         }
         const delBtn = e.target.closest('[data-ar-delete]');
         if (delBtn) {
+          const targetId = delBtn.dataset.arDelete;
+          if (confirmArchiveDeleteId !== targetId) {
+            confirmArchiveDeleteId = targetId;
+            renderArchiveListOnly();
+            return;
+          }
+          confirmArchiveDeleteId = '';
           try {
             const res = await callTool('app_orch_mutate_task', {
               workspaceRoot: ctx.getWorkspaceRoot(),
               action: 'delete',
-              taskId: delBtn.dataset.arDelete
+              taskId: targetId
             });
             productState = null;
             if (res.board) ctx.applyBoardPayload(res.board);
@@ -477,6 +578,16 @@ export function createOrchDrawer(ctx) {
       archDlg.addEventListener('input', (e) => {
         if (e.target.id === 'orch-ar-search') {
           archiveSearch = e.target.value || '';
+          confirmArchiveDeleteId = '';
+          renderArchiveListOnly();
+        }
+      });
+      archDlg.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && e.target.id === 'orch-ar-search' && e.target.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.target.value = '';
+          archiveSearch = '';
           renderArchiveListOnly();
         }
       });
@@ -484,10 +595,29 @@ export function createOrchDrawer(ctx) {
 
     // Create Task Modal
     if (createDlg) {
+      const updateCreateGateHint = () => {
+        const hint = $('orch-cr-gate-hint');
+        if (!hint) return;
+        const isEpic = $('orch-cr-type')?.value === 'epic';
+        const hasVer = Boolean($('orch-cr-ver')?.value.trim() || $('orch-cr-ac')?.value.trim());
+        hint.hidden = isEpic || hasVer;
+      };
+      $('orch-cr-type')?.addEventListener('change', updateCreateGateHint);
+      $('orch-cr-ver')?.addEventListener('input', updateCreateGateHint);
+      $('orch-cr-ac')?.addEventListener('input', updateCreateGateHint);
       $('orch-cr-close')?.addEventListener('click', () => closeTopLayerDialog(createDlg));
       $('orch-cr-cancel')?.addEventListener('click', () => closeTopLayerDialog(createDlg));
       $('orch-create-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const taskType = $('orch-cr-type').value;
+        const verificationCmd = $('orch-cr-ver').value.trim();
+        const acceptanceCriteria = $('orch-cr-ac')?.value.trim() || '';
+        if (taskType !== 'epic' && !verificationCmd && !acceptanceCriteria) {
+          updateCreateGateHint();
+          showToast('非 Epic 原子任务需至少填写「验证命令」或「验收标准」', 'warn');
+          $('orch-cr-ver')?.focus();
+          return;
+        }
         const submitBtn = $('orch-cr-submit');
         await withButtonLoading(submitBtn, '创建中...', async () => {
           try {
@@ -495,14 +625,15 @@ export function createOrchDrawer(ctx) {
               workspaceRoot: ctx.getWorkspaceRoot(),
               action: 'create',
               title: $('orch-cr-title-input').value.trim(),
-              taskType: $('orch-cr-type').value,
+              taskType,
               priority: $('orch-cr-prio').value,
               size: $('orch-cr-size').value,
               parentId: $('orch-cr-parent').value,
               dependsOn: $('orch-cr-deps').value.split(',').map(s => s.trim()).filter(Boolean),
               scope: $('orch-cr-scope').value.split(',').map(s => s.trim()).filter(Boolean),
               modelHint: $('orch-cr-model').value.trim(),
-              verificationCmd: $('orch-cr-ver').value.trim(),
+              verificationCmd,
+              acceptanceCriteria,
               description: $('orch-cr-desc').value.trim(),
               planMd: $('orch-cr-desc').value.trim()
             });
@@ -588,7 +719,7 @@ export function createOrchDrawer(ctx) {
               </div>
               <div class="stack gap-1">
                 <label class="field-label" for="orch-ed-model">推荐模型</label>
-                <input id="orch-ed-model" name="modelHint" class="input mono" value="${esc(merged.modelHint || '')}" />
+                <input id="orch-ed-model" name="modelHint" list="orch-model-presets" class="input mono" placeholder="例如：Gemini Helium (High)" value="${esc(merged.modelHint || '')}" />
               </div>
             </div>
             <div class="orch-form-grid-2">
@@ -630,6 +761,7 @@ export function createOrchDrawer(ctx) {
               <div><span class="text-muted">验收标准：</span><span>${esc(merged.acceptanceCriteria || '未设置')}</span></div>
               <div><span class="text-muted">Scope：</span><span class="mono">${esc((merged.scope || []).join(', ') || '未限定')}</span></div>
               <div><span class="text-muted">隔离模式：</span><span class="mono">${esc(merged.worktreeBranch || 'branch')}</span></div>
+              ${merged.startedAt > 0 ? `<div><span class="text-muted">执行耗时：</span><span class="mono">${esc(fmtDuration(merged.startedAt, merged.completedAt || (merged.status === 'review' && merged.reviewAt ? merged.reviewAt : Date.now())))}</span>${merged.reviewAt > 0 && merged.status === 'review' ? `<span class="text-muted"> · 待审 ${esc(fmtDuration(merged.reviewAt, Date.now()))}</span>` : ''}</div>` : ''}
             </div>
             <div class="orch-md-panel">${renderMarkdownSafe(merged.planMd || merged.description)}</div>
           </div>
@@ -663,14 +795,54 @@ export function createOrchDrawer(ctx) {
       `;
     }
     const comments = merged.comments || [];
+    const attachments = merged.attachments || [];
+    const renderCommentMeta = (c) => {
+      if (c.kind !== 'review') {
+        return `<span class="badge badge-secondary">${esc(COMMENT_KIND_LABELS[c.kind] || c.kind)}</span>`;
+      }
+      const roundLabel = c.meta?.round ? `Review #${c.meta.round}` : 'Review';
+      const verdict = c.meta?.verdict;
+      const verdictBadge = verdict === 'pass'
+        ? '<span class="badge orch-badge-done">通过</span>'
+        : (verdict === 'changes_requested' ? '<span class="badge orch-badge-review">需修改</span>' : '');
+      return `<span class="badge badge-secondary">${esc(roundLabel)}</span>${verdictBadge}`;
+    };
+    const attachmentsHtml = `
+      <div class="stack gap-2">
+        <div class="row-between gap-2">
+          <span class="text-xs font-semibold text-muted">图片附件 (${attachments.length}) · 支持 Ctrl+V 粘贴</span>
+          <button type="button" class="btn btn-outline btn-xs" data-dr-pick-att="1">上传图片</button>
+          <input type="file" id="orch-dr-att-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+        </div>
+        ${attachments.length > 0 ? `
+          <div class="orch-att-grid">
+            ${attachments.map(a => `
+              <div class="orch-att-card">
+                ${a.dataUrl
+                  ? `<img class="orch-att-thumb" src="${a.dataUrl}" alt="${esc(a.filename)}" loading="lazy" />`
+                  : `<div class="orch-att-placeholder mono text-2xs text-muted">${a.missing ? '文件已缺失' : '预览超限 (>2MB)'}</div>`}
+                <div class="orch-att-meta">
+                  <span class="truncate text-2xs mono" title="${esc(a.filename)}">${esc(a.filename)}</span>
+                  <div class="row gap-1 shrink-0">
+                    <span class="text-2xs text-muted mono">${esc(fmtByteSize(a.byteSize))}</span>
+                    <button type="button" class="btn btn-ghost btn-xs" data-dr-del-att="${esc(a.id)}" aria-label="删除附件 ${esc(a.filename)}">移除</button>
+                  </div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
     return `
       <div class="stack gap-3">
+        ${attachmentsHtml}
         <div class="orch-comments-list">
           ${comments.length > 0 ? comments.map(c => `
-            <div class="orch-comment-item">
+            <div class="orch-comment-item${c.kind === 'review' ? ' is-review' : ''}">
               <div class="row-between gap-2 text-2xs">
                 <div class="row gap-2">
-                  <span class="badge badge-secondary">${esc(COMMENT_KIND_LABELS[c.kind] || c.kind)}</span>
+                  ${renderCommentMeta(c)}
                   <span class="font-semibold">${esc(c.author)}</span>
                 </div>
                 <span class="mono text-muted">${esc(fmtRelative(c.createdAt))}</span>
@@ -684,12 +856,13 @@ export function createOrchDrawer(ctx) {
           <div class="row gap-2">
             <select name="kind" class="orch-select orch-select-sm orch-comment-kind" aria-label="评论类型">
               <option value="note">Note</option>
+              <option value="review">Review</option>
               <option value="question">Question</option>
               <option value="permission">Permission</option>
               <option value="plan">Plan</option>
             </select>
           </div>
-          <textarea name="body" class="orch-textarea" rows="3" placeholder="输入评审意见、提问或授权说明..."></textarea>
+          <textarea name="body" class="orch-textarea" rows="3" placeholder="输入评审意见、提问或授权说明（可直接 Ctrl+V 粘贴截图）..."></textarea>
           <div class="row justify-end gap-2">
             <button type="submit" class="btn btn-primary btn-xs">发送评论</button>
           </div>
@@ -827,13 +1000,15 @@ export function createOrchDrawer(ctx) {
       </div>
 
       <div class="orch-drawer-body">
-        ${zombieBanner}
-        ${reviewBanner}
-        ${telCard}
+        <div id="orch-dr-live-slot" class="stack gap-3">
+          ${zombieBanner}
+          ${reviewBanner}
+          ${telCard}
+        </div>
         <div class="tabs-list" role="tablist">
           <button type="button" role="tab" class="tabs-trigger" data-dr-tab="plan" aria-selected="${activeDrawerTab === 'plan'}">计划与验收</button>
           <button type="button" role="tab" class="tabs-trigger" data-dr-tab="walkthrough" aria-selected="${activeDrawerTab === 'walkthrough'}">Walkthrough</button>
-          <button type="button" role="tab" class="tabs-trigger" data-dr-tab="comments" aria-selected="${activeDrawerTab === 'comments'}">评论 (${(merged.comments || []).length})</button>
+          <button type="button" role="tab" class="tabs-trigger" data-dr-tab="comments" aria-selected="${activeDrawerTab === 'comments'}">评论 (${(merged.comments || []).length}${(merged.attachments || []).length > 0 ? ` · ${merged.attachments.length} 附件` : ''})</button>
         </div>
         <div id="orch-dr-tab-panel">${buildTaskDrawerTabBody(merged)}</div>
       </div>
@@ -1092,7 +1267,7 @@ export function createOrchDrawer(ctx) {
         </div>
         <div class="row gap-1 shrink-0">
           <button type="button" class="btn btn-outline btn-xs" data-ar-restore="${esc(t.id)}">恢复</button>
-          <button type="button" class="btn btn-destructive btn-xs" data-ar-delete="${esc(t.id)}">删除</button>
+          <button type="button" class="btn btn-xs ${confirmArchiveDeleteId === t.id ? 'btn-destructive-solid' : 'btn-destructive'}" data-ar-delete="${esc(t.id)}">${confirmArchiveDeleteId === t.id ? '确认删除' : '删除'}</button>
         </div>
       </div>
     `).join('') : renderEmptyState('暂无归档任务', '', '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>', { compact: true });
@@ -1140,6 +1315,8 @@ export function createOrchDrawer(ctx) {
     wireEventsOnce();
     const form = $('orch-create-form');
     if (form) form.reset();
+    const hint = $('orch-cr-gate-hint');
+    if (hint) hint.hidden = true;
     const epics = (ctx.getBoard()?.tasks || []).filter(t => t.taskType === 'epic');
     const parentSel = $('orch-cr-parent');
     if (parentSel) {
@@ -1168,9 +1345,104 @@ export function createOrchDrawer(ctx) {
     requestAnimationFrame(() => $('orch-rj-reason')?.focus());
   }
 
+  function syncOpenDrawer(board) {
+    const dlg = $('orch-task-drawer');
+    if (!dlg || !dlg.open || !activeTaskId || isEditingPlan) return;
+    const boardTask = (board?.tasks || []).find(t => t.id === activeTaskId);
+    const prev = ctx.getLastDetailTask();
+    if (!boardTask || !prev || prev.id !== activeTaskId) return;
+    const statusChanged = boardTask.status !== prev.status || boardTask.commentCount !== prev.commentCount || boardTask.attachmentCount !== prev.attachmentCount;
+    const typingComment = document.activeElement?.closest('#orch-dr-comment-form');
+    if (statusChanged && !typingComment) {
+      openTaskDrawer(activeTaskId, { keepOpen: true });
+      return;
+    }
+    const merged = {
+      ...prev,
+      status: boardTask.status,
+      lockedScope: boardTask.lockedScope,
+      telemetry: boardTask.telemetry,
+      zombieAlert: boardTask.zombieAlert,
+      zombieReason: boardTask.zombieReason,
+      depStatus: boardTask.depStatus
+    };
+    ctx.setLastDetailTask(merged);
+    const liveSlot = $('orch-dr-live-slot');
+    if (!liveSlot) return;
+    const tel = merged.telemetry;
+    const mode = board?.mode || 'supervised';
+    const zombieBanner = merged.zombieAlert
+      ? `
+        <div class="alert alert-warn">
+          <div class="alert-body">
+            <svg class="icon alert-icon" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+            <div class="min-w-0">
+              <div class="alert-title">会话已中断</div>
+              <div class="alert-desc">${esc(merged.zombieReason)}</div>
+            </div>
+          </div>
+          <div class="alert-actions">
+            ${merged.subagentId ? `<button type="button" class="btn btn-outline btn-xs" data-jump-conv="${esc(merged.subagentId)}" data-jump-title="${esc(merged.title)}">跳转会话</button>` : ''}
+            <button type="button" class="btn btn-primary btn-xs" data-orch-requeue="${esc(merged.id)}">重新派发</button>
+          </div>
+        </div>
+      `
+      : '';
+    const reviewBanner = merged.status === 'review'
+      ? `
+        <div class="alert orch-alert-review">
+          <div class="alert-body">
+            <svg class="icon alert-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>
+            <div class="min-w-0">
+              <div class="alert-title">${mode === 'supervised' ? '监督模式 · 等待人工批准' : '待查收'}</div>
+              ${merged.lockedScope ? `<div class="alert-desc">已锁定文件作用域：${esc((merged.scope || []).join(', ') || '全局')}</div>` : ''}
+            </div>
+          </div>
+          <div class="alert-actions">
+            <button type="button" class="btn btn-outline btn-xs" data-orch-reject="${esc(merged.id)}">退回重做</button>
+            <button type="button" class="btn btn-primary btn-xs" data-orch-approve="${esc(merged.id)}">批准通过</button>
+          </div>
+        </div>
+      `
+      : '';
+    const telDotCls = tel?.isRunning || merged.status === 'in_progress'
+      ? 'orch-dot-running pulse'
+      : (merged.zombieAlert || merged.status === 'review' ? 'orch-dot-review' : (merged.status === 'done' ? 'orch-dot-done' : 'orch-dot-todo'));
+    const telCard = tel && merged.subagentId
+      ? `
+        <div class="card-subtle stack gap-2">
+          <div class="row-between gap-2">
+            <div class="row gap-2 min-w-0">
+              <span class="dot ${telDotCls}"></span>
+              <span class="text-xs font-semibold truncate">${esc(merged.subagentRole || 'Subagent')} · ${esc(merged.subagentId.slice(0, 8))}</span>
+              ${tel.estimatedCostFormatted ? `<span class="badge badge-secondary mono shrink-0">${esc(tel.estimatedCostFormatted)}</span>` : ''}
+            </div>
+            <div class="row gap-1 shrink-0">
+              <button type="button" class="btn btn-outline btn-xs" data-jump-conv="${esc(merged.subagentId)}" data-jump-title="${esc(merged.title)}">跳转会话</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-open-session="${esc(merged.subagentId)}">上下文诊断</button>
+            </div>
+          </div>
+          ${tel.focus ? `<div class="text-xs text-muted">${esc(tel.focus)}</div>` : ''}
+          <div class="row-wrap gap-3 mono text-2xs text-muted">
+            ${tel.currentModel ? `<span>模型 ${esc(tel.currentModel)}</span>` : ''}
+            ${tel.latestContextTokens > 0 ? `<span>上下文 ${fmtCompact(tel.latestContextTokens)}</span>` : ''}
+            <span>${tel.stepCount || 0} steps</span>
+            ${tel.stepsTotal > 0 ? `<span>步骤 ${tel.stepsDone}/${tel.stepsTotal}</span>` : ''}
+          </div>
+        </div>
+      `
+      : '';
+    const nextHtml = `${zombieBanner}${reviewBanner}${telCard}`;
+    if (liveSlot.dataset.liveSig !== nextHtml) {
+      liveSlot.dataset.liveSig = nextHtml;
+      liveSlot.innerHTML = nextHtml;
+    }
+  }
+
   function resetWorkspaceState() {
     productState = null;
     productLoading = false;
+    confirmArchiveDeleteId = '';
   }
 
   return {
@@ -1179,6 +1451,8 @@ export function createOrchDrawer(ctx) {
     openArchiveDrawer,
     openCreateDialog,
     openRejectDialog,
+    syncOpenDrawer,
+    isEditing: () => isEditingPlan,
     resetWorkspaceState
   };
 }

@@ -8,6 +8,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = require('node:sqlite'));
+} catch {}
 
 function parseArgs(argv) {
   const opts = { workspace: '', timeoutSec: 300, sinceRev: null };
@@ -42,25 +49,53 @@ function readSignal(sigPath) {
   }
 }
 
+function readDbRev(dbPath) {
+  if (!DatabaseSync || !fs.existsSync(dbPath)) return null;
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const row = db.prepare("SELECT value FROM board_metadata WHERE key = 'rev'").get();
+    const n = Number(row?.value);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
+
 const opts = parseArgs(process.argv.slice(2));
 const root = path.resolve(
   opts.workspace || process.env.ANTIGRAVITY_WORKSPACE_ROOT || process.env.ANTIGRAVITY_PROJECT_ROOT || process.cwd()
 );
 const orchDir = path.join(root, '.agents', 'agy-orchestrator');
 const sigPath = path.join(orchDir, '.orch-signal');
+const dbPath = path.join(orchDir, 'tasks.sqlite');
 
 if (!fs.existsSync(orchDir)) {
   fs.mkdirSync(orchDir, { recursive: true });
 }
 
+function getLatestState() {
+  const sig = readSignal(sigPath);
+  const dbRev = readDbRev(dbPath);
+  const sigRev = Number.isFinite(Number(sig?.rev)) ? Number(sig.rev) : null;
+  const rev = (sigRev !== null && dbRev !== null)
+    ? Math.max(sigRev, dbRev)
+    : (dbRev ?? sigRev);
+  return { sig, rev };
+}
+
 // Catch race condition where a change landed right before watcher started
-const initialSig = readSignal(sigPath);
-if (opts.sinceRev !== null && initialSig && Number(initialSig.rev) > opts.sinceRev) {
+const initial = getLatestState();
+if (opts.sinceRev !== null && initial.rev !== null && initial.rev > opts.sinceRev) {
   process.stdout.write(`${JSON.stringify({
     changed: true,
-    reason: initialSig.reason || 'catchup',
-    rev: initialSig.rev,
-    at: initialSig.at || Date.now(),
+    reason: initial.sig?.reason || 'catchup',
+    rev: initial.rev,
+    at: initial.sig?.at || Date.now(),
     workspaceRoot: root
   })}\n`);
   process.exit(0);
@@ -90,15 +125,15 @@ watcher = fs.watch(orchDir, { persistent: true }, (_eventType, filename) => {
   }
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
-    const sig = readSignal(sigPath);
-    if (opts.sinceRev !== null && sig && Number(sig.rev) <= opts.sinceRev && fname !== 'tasks.sqlite') {
+    const { sig, rev } = getLatestState();
+    if (opts.sinceRev !== null && rev !== null && rev <= opts.sinceRev) {
       return;
     }
     finish({
       changed: true,
       file: fname || '.orch-signal',
       reason: sig?.reason || 'fs_change',
-      rev: sig?.rev ?? null,
+      rev: rev ?? null,
       at: sig?.at || Date.now(),
       workspaceRoot: root
     });

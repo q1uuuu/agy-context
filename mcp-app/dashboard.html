@@ -4239,6 +4239,45 @@ gap: 6px;
 overflow-wrap: anywhere;
 word-break: break-word;
 }
+.orch-comment-item.is-review {
+border-color: color-mix(in oklch, var(--orch-status-review) 35%, var(--border));
+background: color-mix(in oklch, var(--orch-status-review-soft) 45%, var(--card));
+}
+.orch-att-grid {
+display: grid;
+grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+gap: 8px;
+}
+.orch-att-card {
+border: 1px solid var(--border);
+border-radius: var(--radius-md);
+background: var(--card);
+overflow: hidden;
+display: flex;
+flex-direction: column;
+}
+.orch-att-thumb {
+width: 100%;
+height: 112px;
+object-fit: cover;
+display: block;
+background: var(--muted);
+}
+.orch-att-placeholder {
+height: 112px;
+display: flex;
+align-items: center;
+justify-content: center;
+background: var(--muted);
+}
+.orch-att-meta {
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 6px;
+padding: 6px 8px;
+border-top: 1px solid var(--border-subtle);
+}
 .orch-comment-body {
 min-width: 0;
 overflow-wrap: anywhere;
@@ -4453,6 +4492,203 @@ color: var(--muted-foreground);
 .orch-tree-row:hover .orch-tree-act-subtle,
 .orch-tree-row:focus-within .orch-tree-act-subtle {
 color: var(--foreground);
+}
+.radio-card:disabled,
+.radio-card[aria-disabled="true"] {
+opacity: 0.45;
+cursor: not-allowed;
+}
+.radio-card:disabled:hover,
+.radio-card[aria-disabled="true"]:hover {
+background: transparent;
+}
+.unlock-content {
+display: flex;
+flex-direction: column;
+gap: 16px;
+}
+.unlock-block {
+display: flex;
+flex-direction: column;
+gap: 8px;
+}
+.unlock-block-head {
+display: flex;
+align-items: baseline;
+justify-content: space-between;
+gap: 8px;
+}
+.unlock-block-title {
+font-size: 12px;
+font-weight: 600;
+letter-spacing: 0.02em;
+color: var(--muted-foreground);
+}
+.unlock-inline-note {
+font-size: 11px;
+color: var(--muted-foreground);
+}
+.unlock-hints {
+display: flex;
+flex-wrap: wrap;
+gap: 6px;
+}
+.hint-chip {
+font-size: 11px;
+line-height: 1.5;
+color: var(--muted-foreground);
+background: var(--muted);
+border-radius: var(--radius-full);
+padding: 2px 9px;
+}
+.unlock-targets {
+display: flex;
+flex-direction: column;
+border: 1px solid var(--border);
+border-radius: var(--radius-md);
+overflow: hidden;
+}
+.unlock-target {
+display: flex;
+flex-direction: column;
+gap: 5px;
+padding: 10px 12px;
+}
+.unlock-target + .unlock-target {
+border-top: 1px solid var(--border);
+}
+.unlock-target-row {
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 10px;
+}
+.unlock-target-name {
+font-size: 13.5px;
+font-weight: 600;
+}
+.unlock-target-sub {
+font-size: 11px;
+color: var(--muted-foreground);
+overflow: hidden;
+text-overflow: ellipsis;
+white-space: nowrap;
+}
+.gate-chip-row {
+display: flex;
+flex-wrap: wrap;
+gap: 4px;
+margin-top: 2px;
+}
+.gate-chip {
+font-size: 10.5px;
+padding: 1px 7px;
+}
+.unlock-assessor {
+display: flex;
+flex-direction: column;
+gap: 8px;
+padding: 10px 12px;
+border: 1px solid var(--border);
+border-radius: var(--radius-md);
+}
+.unlock-assessor-main {
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 10px;
+}
+.unlock-assessor-title {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: 6px;
+font-size: 13.5px;
+font-weight: 600;
+}
+.unlock-assessor .assessor-details {
+margin: 0;
+}
+.unlock-config {
+border: 1px solid var(--border);
+border-radius: var(--radius-md);
+}
+.unlock-config > summary {
+display: flex;
+align-items: center;
+gap: 8px;
+padding: 10px 12px;
+cursor: pointer;
+list-style: none;
+font-size: 13px;
+font-weight: 600;
+}
+.unlock-config > summary::-webkit-details-marker {
+display: none;
+}
+.unlock-config > summary::after {
+content: "展开";
+margin-left: auto;
+font-size: 11px;
+font-weight: 400;
+color: var(--muted-foreground);
+}
+.unlock-config[open] > summary::after {
+content: "收起";
+}
+.unlock-config-body {
+display: flex;
+flex-direction: column;
+gap: 10px;
+padding: 0 12px 12px;
+}
+.config-block {
+display: flex;
+flex-direction: column;
+gap: 6px;
+padding-top: 10px;
+border-top: 1px solid var(--border);
+}
+.config-key {
+font-size: 11px;
+color: var(--muted-foreground);
+}
+.config-row {
+display: flex;
+align-items: center;
+flex-wrap: wrap;
+gap: 6px;
+min-width: 0;
+}
+.config-json-wrap > summary {
+cursor: pointer;
+font-size: 11.5px;
+color: var(--muted-foreground);
+}
+.config-json {
+margin: 6px 0 0;
+padding: 8px;
+max-height: 200px;
+overflow: auto;
+border-radius: var(--radius-sm);
+background: var(--muted);
+white-space: pre-wrap;
+word-break: break-all;
+font-size: 11px;
+line-height: 1.45;
+}
+.env-row {
+display: flex;
+align-items: center;
+gap: 6px;
+}
+.env-row input {
+flex: 1;
+min-width: 0;
+}
+.config-hint {
+font-size: 11px;
+color: var(--muted-foreground);
 }</style>
 </head>
 <body>
@@ -4759,6 +4995,16 @@ color: var(--foreground);
 </div>
 <div id="tm-orch-controls" class="row-wrap gap-2" hidden>
 <select id="orch-ws-select" class="orch-select orch-select-sm" data-slot="select-trigger" aria-label="切换项目工作区"></select>
+<select id="orch-concurrency-select" class="orch-select orch-select-sm" data-slot="select-trigger" aria-label="最大并发数" data-tip="同时派发的最大并行子代理数">
+<option value="1">并发 1</option>
+<option value="2">并发 2</option>
+<option value="3">并发 3</option>
+<option value="4" selected>并发 4</option>
+<option value="5">并发 5</option>
+<option value="6">并发 6</option>
+<option value="7">并发 7</option>
+<option value="8">并发 8</option>
+</select>
 <button type="button" id="orch-mode-toggle" class="btn btn-outline btn-sm orch-mode-btn" data-slot="button" data-variant="outline" data-size="sm" data-mode="supervised" data-tip="监督模式：完成前停留在待查收并锁定文件作用域，需人工批准；自主模式：验证通过后自动关单">
 <span class="dot"></span>
 <span id="orch-mode-label">监督模式</span>
@@ -4816,6 +5062,9 @@ color: var(--foreground);
 <button type="button" class="toggle-group-item" data-slot="toggle-group-item" data-kind="epics" aria-pressed="false">仅父任务</button>
 <button type="button" class="toggle-group-item" data-slot="toggle-group-item" data-kind="atomic" aria-pressed="false">仅原子任务</button>
 </div>
+<select id="orch-epic-filter" class="orch-select orch-select-sm" data-slot="select-trigger" aria-label="按 Epic 筛选看板">
+<option value="">全部 Epic</option>
+</select>
 <select id="orch-prio-filter" class="orch-select orch-select-sm" data-slot="select-trigger" aria-label="按优先级筛选">
 <option value="">全部优先级</option>
 <option value="P0">P0 紧急</option>
@@ -4847,7 +5096,10 @@ color: var(--foreground);
 <div class="orch-col" data-col-status="review">
 <div class="kanban-col-head">
 <div class="kanban-col-title"><span class="dot orch-dot-review"></span><span>待查收 (Review)</span></div>
+<div class="row gap-1">
+<button type="button" id="orch-approve-all-btn" class="btn btn-primary btn-xs" hidden>全部批准</button>
 <span id="orch-count-review" class="badge badge-secondary" data-slot="badge">0</span>
+</div>
 </div>
 <div id="orch-col-review" class="orch-col-list" data-drop-status="review"></div>
 </div>
@@ -4872,7 +5124,7 @@ color: var(--foreground);
 <div class="row-wrap gap-2">
 <span class="dag-legend-item"><span class="dag-swatch dag-swatch-crit"></span>关键路径</span>
 <button type="button" id="dag-clear-focus" class="btn btn-ghost btn-xs" data-slot="button" data-variant="ghost" data-size="xs" hidden>清除高亮</button>
-<button type="button" id="dag-fit-btn" class="btn btn-outline btn-xs" data-slot="button" data-variant="outline" data-size="xs">重置视角</button>
+<button type="button" id="dag-fit-btn" class="btn btn-outline btn-xs" data-slot="button" data-variant="outline" data-size="xs">适配画布</button>
 </div>
 </div>
 <div id="orch-dag-stage" class="orch-dag-stage">
@@ -5204,16 +5456,17 @@ color: var(--foreground);
 </div>
 <span id="sy-unlock-badge" class="badge card-action" data-slot="card-action">检测中...</span>
 </div>
-<div class="card-content" data-slot="card-content">
-<fieldset class="field-set" data-slot="field-set">
-<legend class="field-legend" data-slot="field-legend" data-variant="label">目标上下文档位</legend>
+<div class="card-content unlock-content" data-slot="card-content">
+<section class="unlock-block">
+<div class="unlock-block-head">
+<span class="unlock-block-title">目标上下文档位</span>
+</div>
 <div id="sy-preset-group" class="radio-card-grid" data-slot="radio-group" role="radiogroup" aria-label="目标上下文档位">
 <button type="button" class="radio-card" role="radio" data-preset="256k" aria-checked="false">
 <div class="radio-card-top">
 <span class="radio-card-size mono">256K</span>
 <span class="radio-indicator" aria-hidden="true"></span>
 </div>
-<span class="badge badge-secondary fit-badge" data-slot="badge">1.0x 基准</span>
 <span class="text-xs text-muted">官方默认窗口</span>
 </button>
 <button type="button" class="radio-card" role="radio" data-preset="512k" aria-checked="true">
@@ -5221,35 +5474,90 @@ color: var(--foreground);
 <span class="radio-card-size mono">512K</span>
 <span class="radio-indicator" aria-hidden="true"></span>
 </div>
-<span class="badge badge-secondary fit-badge" data-slot="badge">~1.3x 消耗</span>
-<span class="text-xs text-muted">均衡扩展推荐</span>
+<span class="text-xs text-muted">均衡扩展</span>
 </button>
 <button type="button" class="radio-card" role="radio" data-preset="900k" aria-checked="false">
 <div class="radio-card-top">
 <span class="radio-card-size mono">900K</span>
 <span class="radio-indicator" aria-hidden="true"></span>
 </div>
-<span class="badge badge-secondary fit-badge" data-slot="badge">~1.8x 消耗</span>
-<span class="text-xs text-muted">长上下文分析</span>
+<span class="text-xs text-muted">长上下文</span>
 </button>
 </div>
-</fieldset>
-<div class="target-list">
-<div class="target-row">
-<div class="stack gap-1 min-w-0">
-<span class="text-sm font-medium">桌面端 Language Server</span>
-<span id="sy-desktop-path" class="mono text-xs text-muted truncate">--</span>
-</div>
+<div id="sy-preset-hint" class="unlock-hints" hidden></div>
+</section>
+<section class="unlock-block">
+<div class="unlock-targets">
+<div class="unlock-target">
+<div class="unlock-target-row">
+<span class="unlock-target-name">桌面端 Language Server</span>
 <span id="sy-desktop-badge" class="badge shrink-0" data-slot="badge">--</span>
 </div>
-<div class="target-row">
-<div class="stack gap-1 min-w-0">
-<span class="text-sm font-medium">agy CLI 终端</span>
-<span id="sy-cli-path" class="mono text-xs text-muted truncate">--</span>
+<span id="sy-desktop-path" class="unlock-target-sub mono">--</span>
+<div id="sy-desktop-gates" class="gate-chip-row"></div>
 </div>
+<div class="unlock-target">
+<div class="unlock-target-row">
+<span class="unlock-target-name">agy CLI 终端</span>
 <span id="sy-cli-badge" class="badge shrink-0" data-slot="badge">--</span>
 </div>
+<span id="sy-cli-path" class="unlock-target-sub mono">--</span>
+<div id="sy-cli-gates" class="gate-chip-row"></div>
 </div>
+</div>
+</section>
+<section class="unlock-assessor">
+<div class="unlock-assessor-main">
+<div class="unlock-assessor-title">
+<label for="sy-assessor-chk">绕过工具验证，节省上下文</label>
+<span id="sy-assessor-badge" class="badge" data-slot="badge">检测中...</span>
+</div>
+<input type="checkbox" role="switch" id="sy-assessor-chk" class="ui-switch shrink-0" data-slot="switch" aria-label="绕过工具验证，节省上下文" aria-describedby="sy-assessor-desktop sy-assessor-cli" />
+</div>
+<div class="row-wrap gap-2">
+<span id="sy-assessor-desktop" class="badge badge-secondary" data-slot="badge">桌面端 --</span>
+<span id="sy-assessor-cli" class="badge badge-secondary" data-slot="badge">agy CLI --</span>
+</div>
+<details class="assessor-details">
+<summary>这是什么、代价与还原</summary>
+<ul class="assessor-notes">
+<li><strong>是什么</strong>：Cortex 在每次工具调用前后静默跑三层后台审查：<span class="mono">agy_tool_safety</span>（本地白名单，只放行只读工具）→ <span class="mono">sir_flash_lite</span>（16k token，审最新一步）→ <span class="mono">severe_internal_risks_agy</span>（100k token，打包整条轨迹）。它们不出现在对话里、不进 <span class="mono">/usage</span>，却持续消耗模型额度；本机 35 小时样本里第 3 层平均每次送检 21.7 万字符，真阳性 0。</li>
+<li><strong>做什么</strong>：把 <span class="mono">config.CommandAssessorEnabled</span> 改为恒返回 false，三层 monitor 不再注册，工具调用不再触发任何模型审查。</li>
+<li><strong>范围</strong>：桌面端与 agy CLI 分别显示状态，与上方上下文档位互不影响，可单独使用。</li>
+<li><strong>代价</strong>：第三层是唯一能真正拦截工具调用的一层。绕过后 Antigravity 对 agent 命令不再有模型侧拦截，只剩界面的 Tool Execution Policy 弹窗。</li>
+<li><strong>生效与还原</strong>：需完全退出并重启 Antigravity；Antigravity 更新会覆盖二进制，更新后重新打开一次即可；「还原备份」会一并还原此项。仅支持 arm64。</li>
+</ul>
+</details>
+</section>
+<details id="sy-config-panel" class="unlock-config">
+<summary>
+<span class="unlock-config-title">当前版本与配置</span>
+<span id="sy-config-version" class="badge badge-secondary" data-slot="badge">--</span>
+</summary>
+<div class="unlock-config-body">
+<div class="config-block">
+<div class="config-row">
+<span class="config-key mono">agy CLI settings</span>
+<span id="sy-config-cli-path" class="mono truncate">--</span>
+</div>
+<details class="config-json-wrap">
+<summary>查看完整 JSON</summary>
+<pre id="sy-config-cli-json" class="config-json mono"></pre>
+</details>
+</div>
+<div class="config-block">
+<div class="config-row">
+<span class="config-key mono">AGY_CLI_AUTO_COMPACT_OVERRIDE</span>
+</div>
+<div class="env-row">
+<input id="sy-env-input" class="input mono" type="text" placeholder="900000 / 900K / 90%（空默认 900K）" aria-label="AGY_CLI_AUTO_COMPACT_OVERRIDE 值" />
+<button type="button" id="sy-env-save" class="btn btn-outline btn-xs" data-slot="button" data-variant="outline" data-size="xs">写入</button>
+<button type="button" id="sy-env-clear" class="btn btn-ghost btn-xs" data-slot="button" data-variant="ghost" data-size="xs">清除</button>
+</div>
+<div id="sy-env-info" class="config-hint"></div>
+</div>
+</div>
+</details>
 <div id="sy-log-card" class="terminal-card" hidden>
 <div class="terminal-head">
 <span class="mono">Execution Output</span>
@@ -5418,13 +5726,29 @@ color: var(--foreground);
 </div>
 <div class="stack gap-1">
 <label class="field-label" for="orch-cr-model">推荐模型 (可选)</label>
-<input type="text" id="orch-cr-model" class="input mono" placeholder="例如：gemini-4-hydrogen" />
+<input type="text" id="orch-cr-model" list="orch-model-presets" class="input mono" placeholder="例如：Gemini Helium (High)" />
 </div>
+</div>
+<datalist id="orch-model-presets">
+<option value="inherit"></option>
+<option value="Gemini Neon (High)"></option>
+<option value="Gemini Neon (XHigh)"></option>
+<option value="Gemini Carbon (High)"></option>
+<option value="Gemini Helium (High)"></option>
+<option value="Gemini Helium (XHigh)"></option>
+<option value="Gemini Hydrogen (High)"></option>
+</datalist>
+<div class="orch-form-grid-2">
+<div class="stack gap-1">
+<label class="field-label" for="orch-cr-ver">验证命令 (verification_cmd)</label>
+<input type="text" id="orch-cr-ver" class="input mono" placeholder="例如：npm test -- auth.spec.js" />
 </div>
 <div class="stack gap-1">
-<label class="field-label" for="orch-cr-ver">前置验证门禁 (verification_cmd 或验收标准)</label>
-<input type="text" id="orch-cr-ver" class="input mono" placeholder="例如：npm test -- auth.spec.js 或 验收标准描述" />
+<label class="field-label" for="orch-cr-ac">验收标准 (acceptance_criteria)</label>
+<input type="text" id="orch-cr-ac" class="input" placeholder="例如：导出接口返回 UTF-8 CSV 且含权限校验" />
 </div>
+</div>
+<div id="orch-cr-gate-hint" class="text-2xs text-warn" hidden>非 Epic 原子任务需至少填写「验证命令」或「验收标准」，否则将被前置验证门禁拦截。</div>
 <div class="stack gap-1">
 <label class="field-label" for="orch-cr-desc">任务描述 / 初始计划 (Markdown)</label>
 <textarea id="orch-cr-desc" class="orch-textarea" rows="3" placeholder="补充上下文、边界约束或预期产出..."></textarea>
@@ -5776,6 +6100,17 @@ function createOrchBoard(ctx) {
     migration: '迁移'
   };
 
+  function fmtElapsed(startMs, endMs) {
+    const ms = Math.max(0, (Number(endMs) || Date.now()) - (Number(startMs) || 0));
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    const remMin = min % 60;
+    return remMin > 0 ? `${hr}h${remMin}m` : `${hr}h`;
+  }
+
   function buildCardSignature(t, mode) {
     const tel = t.telemetry || {};
     const dep = t.depStatus || {};
@@ -5793,6 +6128,8 @@ function createOrchBoard(ctx) {
       t.lockedScope ? 1 : 0,
       t.hasVerification ? 1 : 0,
       t.commentCount || 0,
+      t.attachmentCount || 0,
+      t.reviewSummary ? `${t.reviewSummary.round}:${t.reviewSummary.verdict}` : '',
       t.subagentId || '',
       t.zombieAlert ? 1 : 0,
       dep.doneDeps || 0,
@@ -5807,6 +6144,9 @@ function createOrchBoard(ctx) {
       tel.currentModel || '',
       tel.latestContextTokens || 0,
       tel.estimatedCostFormatted || '',
+      t.epicCostFormatted || '',
+      t.startedAt || 0,
+      t.completedAt || 0,
       expandedDoneEpics.has(t.id) ? 1 : 0,
       (t._doneChildren || []).map(c => `${c.id}:${c.title}:${c.telemetry?.estimatedCostFormatted || ''}:${c.updatedAt || 0}`).join(','),
       mode
@@ -5816,12 +6156,14 @@ function createOrchBoard(ctx) {
   function filterTasks(tasks, filters) {
     const q = String(filters.query || '').trim().toLowerCase();
     const kind = filters.kind || 'all';
+    const epicId = filters.epicId || '';
     const prio = filters.priority || '';
     const model = filters.model || '';
 
     return (tasks || []).filter(t => {
       if (kind === 'epics' && t.taskType !== 'epic') return false;
       if (kind === 'atomic' && t.taskType === 'epic') return false;
+      if (epicId && t.id !== epicId && t.parentId !== epicId) return false;
       if (prio && t.priority !== prio) return false;
       const effModel = t.telemetry?.currentModel || t.modelHint || '';
       if (model && effModel !== model) return false;
@@ -5843,19 +6185,10 @@ function createOrchBoard(ctx) {
     const modelName = tel?.currentModel || t.modelHint || '';
     const scopeList = Array.isArray(t.scope) ? t.scope : [];
 
-    // Status & alert pills
+    // Status & alert pills (use server-computed numeric Epic cost rollup across all statuses)
     const headBadges = [];
     const doneChildren = Array.isArray(t._doneChildren) ? t._doneChildren : [];
-    let effectiveCostLabel = tel?.estimatedCostFormatted || '';
-    if (!effectiveCostLabel && doneChildren.length > 0) {
-      let sumCost = 0;
-      for (const c of doneChildren) {
-        const raw = String(c.telemetry?.estimatedCostFormatted || '').replace(/[^0-9.]/g, '');
-        const v = Number(raw);
-        if (Number.isFinite(v) && v > 0) sumCost += v;
-      }
-      if (sumCost > 0) effectiveCostLabel = `$${sumCost.toFixed(2)}`;
-    }
+    const effectiveCostLabel = tel?.estimatedCostFormatted || (isEpic ? (t.epicCostFormatted || '') : '');
     if (effectiveCostLabel) {
       headBadges.push(`<span class="badge badge-secondary mono task-cost-badge">${esc(effectiveCostLabel)}</span>`);
     }
@@ -5965,7 +6298,18 @@ function createOrchBoard(ctx) {
     }
     if (modelName && !tel) metaParts.push(`<span>${esc(modelName)}</span>`);
     if (t.size === 'large' || t.taskType === 'migration') metaParts.push('<span>串行</span>');
+    if (t.reviewSummary) {
+      const rv = t.reviewSummary;
+      const vCls = rv.verdict === 'pass' ? 'orch-text-done' : (rv.verdict === 'changes_requested' ? 'orch-text-review' : '');
+      const vTxt = rv.verdict === 'pass' ? '通过' : (rv.verdict === 'changes_requested' ? '需修改' : '');
+      metaParts.push(`<span class="${vCls}">审#${rv.round}${vTxt ? ` ${vTxt}` : ''}</span>`);
+    }
     if (t.commentCount > 0) metaParts.push(`<span>${t.commentCount} 评论</span>`);
+    if (t.attachmentCount > 0) metaParts.push(`<span>${t.attachmentCount} 附件</span>`);
+    if (t.startedAt > 0 && (isRunning || isReview || t.status === 'done')) {
+      const endRef = t.completedAt > 0 ? t.completedAt : (isReview && t.reviewAt > 0 ? t.reviewAt : Date.now());
+      metaParts.push(`<span data-tip="执行耗时">耗时 ${esc(fmtElapsed(t.startedAt, endRef))}</span>`);
+    }
 
     return `
       <div class="orch-card-top">
@@ -6140,6 +6484,22 @@ function createOrchBoard(ctx) {
     const mode = board.mode || 'supervised';
     const tasks = board.tasks || [];
 
+    // Populate Epic filter choices dynamically without resetting selection
+    const epicSel = $('orch-epic-filter');
+    if (epicSel) {
+      const epics = tasks.filter(t => t.taskType === 'epic');
+      const prevEpic = filters?.epicId || epicSel.value || '';
+      const epicSig = epics.map(e => `${e.id}:${e.title}`).join('|');
+      if (epicSel.dataset.epicsSig !== epicSig) {
+        epicSel.dataset.epicsSig = epicSig;
+        epicSel.innerHTML = '<option value="">全部 Epic</option>' +
+          epics.map(e => `<option value="${esc(e.id)}">${esc(e.id)} · ${esc(e.title)}</option>`).join('');
+      }
+      const validEpic = epics.some(e => e.id === prevEpic) ? prevEpic : '';
+      epicSel.value = validEpic;
+      if (filters && filters.epicId !== validEpic) filters.epicId = validEpic;
+    }
+
     // Populate model filter choices dynamically without resetting selection
     const modelSel = $('orch-model-filter');
     if (modelSel) {
@@ -6202,6 +6562,10 @@ function createOrchBoard(ctx) {
       const list = st === 'done' ? doneDisplay : byCol[st];
       reconcileColumn(colEl, list, mode, EMPTY_HINTS[st], EMPTY_ICONS[st]);
     }
+    const approveAllBtn = $('orch-approve-all-btn');
+    if (approveAllBtn) {
+      approveAllBtn.hidden = byCol.review.filter(t => t.taskType !== 'epic').length === 0;
+    }
 
     // Update top filter stats strip
     const statsEl = $('orch-board-stats');
@@ -6238,6 +6602,7 @@ function createOrchDag(ctx) {
   let focusedNodeId = '';
   let selectedEpicId = '';
   let panZoom = { scale: 1, tx: 0, ty: 0 };
+  let lastLayoutBounds = { totalW: 760, totalH: 380 };
   let lastRenderSig = '';
   let wired = false;
   let lastTasks = [];
@@ -6349,6 +6714,27 @@ function createOrchDag(ctx) {
     }
   }
 
+  function fitToViewport() {
+    const stage = $('orch-dag-stage');
+    const stageW = stage?.clientWidth || 0;
+    const stageH = stage?.clientHeight || 0;
+    const { totalW, totalH } = lastLayoutBounds;
+    if (stageW > 60 && stageH > 60 && totalW > 0 && totalH > 0) {
+      const pad = 20;
+      const scaleX = (stageW - pad * 2) / totalW;
+      const scaleY = (stageH - pad * 2) / totalH;
+      const nextScale = Math.max(0.45, Math.min(1.15, Math.min(scaleX, scaleY)));
+      panZoom = {
+        scale: nextScale,
+        tx: Math.max(0, (stageW - totalW * nextScale) / 2),
+        ty: Math.max(0, (stageH - totalH * nextScale) / 2)
+      };
+    } else {
+      panZoom = { scale: 1, tx: 0, ty: 0 };
+    }
+    applyTransform();
+  }
+
   function truncateVisual(str, maxWidthUnits = 26) {
     let width = 0;
     let out = '';
@@ -6385,8 +6771,7 @@ function createOrchDag(ctx) {
 
     if (fitBtn) {
       fitBtn.addEventListener('click', () => {
-        panZoom = { scale: 1, tx: 0, ty: 0 };
-        applyTransform();
+        fitToViewport();
       });
     }
 
@@ -6487,8 +6872,13 @@ function createOrchDag(ctx) {
         epicSel.dataset.sig = sig;
         epicSel.innerHTML = '<option value="">全部任务拓扑</option>' +
           epics.map(e => `<option value="${esc(e.id)}">${esc(e.id)} · ${esc(e.title)}</option>`).join('');
-        epicSel.value = epics.some(e => e.id === selectedEpicId) ? selectedEpicId : '';
       }
+      if (selectedEpicId && !epics.some(e => e.id === selectedEpicId)) {
+        selectedEpicId = '';
+        focusedNodeId = '';
+        panZoom = { scale: 1, tx: 0, ty: 0 };
+      }
+      epicSel.value = selectedEpicId;
     }
 
     const filtered = getFilteredTasks(allTasks);
@@ -6549,12 +6939,25 @@ function createOrchDag(ctx) {
     const padX = 32;
     const padY = 28;
 
+    // Barycenter ordering within each layer to minimize dependency edge crossings
+    const rowIndexMap = new Map();
     const positions = new Map();
     let maxRows = 1;
     sortedLayers.forEach((layerIdx, colIdx) => {
       const colTasks = layers.get(layerIdx);
+      if (colIdx > 0 && colTasks.length > 1) {
+        const bary = (t) => {
+          const parentRows = (t.dependsOn || [])
+            .map(d => rowIndexMap.get(d))
+            .filter(v => v !== undefined);
+          if (parentRows.length === 0) return Number.MAX_SAFE_INTEGER;
+          return parentRows.reduce((acc, v) => acc + v, 0) / parentRows.length;
+        };
+        colTasks.sort((a, b) => (bary(a) - bary(b)) || a.id.localeCompare(b.id));
+      }
       maxRows = Math.max(maxRows, colTasks.length);
       colTasks.forEach((t, rowIdx) => {
+        rowIndexMap.set(t.id, rowIdx);
         positions.set(t.id, {
           x: padX + colIdx * (nodeW + gapX),
           y: padY + rowIdx * (nodeH + gapY)
@@ -6577,6 +6980,7 @@ function createOrchDag(ctx) {
 
     const totalW = Math.max(760, padX * 2 + sortedLayers.length * nodeW + Math.max(0, sortedLayers.length - 1) * gapX);
     const totalH = Math.max(380, padY * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * gapY);
+    lastLayoutBounds = { totalW, totalH };
     const chain = collectChain(filtered, focusedNodeId);
 
     const edgesHtml = edges.map(edge => {
@@ -6642,7 +7046,15 @@ function createOrchDag(ctx) {
     `;
   }
 
-  return { render };
+  function resetWorkspaceState() {
+    selectedEpicId = '';
+    focusedNodeId = '';
+    panZoom = { scale: 1, tx: 0, ty: 0 };
+    lastRenderSig = '';
+    lastTasks = [];
+  }
+
+  return { render, resetWorkspaceState };
 }
 
 return { createOrchDag };
@@ -6661,6 +7073,7 @@ function createOrchDrawer(ctx) {
   let activeDrawerTab = 'plan'; // plan | walkthrough | comments
   let isEditingPlan = false;
   let confirmDeleteTaskId = '';
+  let confirmArchiveDeleteId = '';
   let pendingRejectTaskId = '';
   let productMode = 'tree'; // tree | yaml
   let productState = null;
@@ -6678,11 +7091,65 @@ function createOrchDrawer(ctx) {
   const COMMENT_KIND_LABELS = {
     plan: 'Plan',
     walkthrough: 'Walkthrough',
+    review: 'Review',
     question: 'Question',
     permission: 'Permission',
     note: 'Note',
     system: 'System'
   };
+
+  function fmtByteSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  }
+
+  function fmtDuration(startMs, endMs) {
+    const ms = Math.max(0, (Number(endMs) || Date.now()) - (Number(startMs) || 0));
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec} 秒`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} 分钟`;
+    const hr = Math.floor(min / 60);
+    const remMin = min % 60;
+    return remMin > 0 ? `${hr} 小时 ${remMin} 分` : `${hr} 小时`;
+  }
+
+  async function uploadImageFile(file) {
+    if (!file || !activeTaskId) return;
+    const allowed = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+    const mimeType = String(file.type || 'image/png').toLowerCase();
+    if (!allowed.includes(mimeType)) {
+      showToast(`不支持的图片格式: ${mimeType || '未知'}`, 'error');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('图片体积不能超过 5MB', 'error');
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.readAsDataURL(file);
+      });
+      const res = await callTool('app_orch_mutate_task', {
+        workspaceRoot: ctx.getWorkspaceRoot(),
+        action: 'add_attachment',
+        taskId: activeTaskId,
+        filename: file.name || `paste-${Date.now()}.png`,
+        mimeType,
+        base64Data: dataUrl
+      });
+      if (res.board) ctx.applyBoardPayload(res.board);
+      if (res.task) renderTaskDrawer(res.task);
+      showToast('图片附件已上传', 'ok');
+    } catch (err) {
+      showToast(`上传附件失败: ${err.message}`, 'error');
+    }
+  }
 
   function renderMarkdownSafe(mdText) {
     const raw = String(mdText || '').trim();
@@ -6834,6 +7301,27 @@ function createOrchDrawer(ctx) {
           }
           return;
         }
+        const delAttBtn = e.target.closest('[data-dr-del-att]');
+        if (delAttBtn && activeTaskId) {
+          try {
+            const res = await callTool('app_orch_mutate_task', {
+              workspaceRoot: ctx.getWorkspaceRoot(),
+              action: 'delete_attachment',
+              taskId: activeTaskId,
+              attachmentId: delAttBtn.dataset.drDelAtt
+            });
+            if (res.board) ctx.applyBoardPayload(res.board);
+            if (res.task) renderTaskDrawer(res.task);
+            showToast('附件已移除', 'ok');
+          } catch (err) {
+            showToast(`移除附件失败: ${err.message}`, 'error');
+          }
+          return;
+        }
+        if (e.target.closest('[data-dr-pick-att]')) {
+          $('orch-dr-att-file')?.click();
+          return;
+        }
         if (e.target.closest('[data-dr-delete]')) {
           if (confirmDeleteTaskId !== activeTaskId) {
             confirmDeleteTaskId = activeTaskId;
@@ -6859,6 +7347,12 @@ function createOrchDrawer(ctx) {
       });
 
       taskDlg.addEventListener('change', async (e) => {
+        if (e.target.id === 'orch-dr-att-file') {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) await uploadImageFile(file);
+          return;
+        }
         const statusSel = e.target.closest('#orch-dr-status-sel');
         if (statusSel && activeTaskId) {
           try {
@@ -6869,6 +7363,18 @@ function createOrchDrawer(ctx) {
             await openTaskDrawer(activeTaskId, { keepOpen: true });
           }
         }
+      });
+
+      taskDlg.addEventListener('paste', async (e) => {
+        if (!activeTaskId || !taskDlg.open) return;
+        const items = Array.from(e.clipboardData?.items || []);
+        const imgItem = items.find(it => it.kind === 'file' && it.type.startsWith('image/'));
+        if (!imgItem) return;
+        const file = imgItem.getAsFile();
+        if (!file) return;
+        e.preventDefault();
+        activeDrawerTab = 'comments';
+        await uploadImageFile(file);
       });
 
       taskDlg.addEventListener('submit', async (e) => {
@@ -7109,11 +7615,18 @@ function createOrchDrawer(ctx) {
         }
         const delBtn = e.target.closest('[data-ar-delete]');
         if (delBtn) {
+          const targetId = delBtn.dataset.arDelete;
+          if (confirmArchiveDeleteId !== targetId) {
+            confirmArchiveDeleteId = targetId;
+            renderArchiveListOnly();
+            return;
+          }
+          confirmArchiveDeleteId = '';
           try {
             const res = await callTool('app_orch_mutate_task', {
               workspaceRoot: ctx.getWorkspaceRoot(),
               action: 'delete',
-              taskId: delBtn.dataset.arDelete
+              taskId: targetId
             });
             productState = null;
             if (res.board) ctx.applyBoardPayload(res.board);
@@ -7127,6 +7640,16 @@ function createOrchDrawer(ctx) {
       archDlg.addEventListener('input', (e) => {
         if (e.target.id === 'orch-ar-search') {
           archiveSearch = e.target.value || '';
+          confirmArchiveDeleteId = '';
+          renderArchiveListOnly();
+        }
+      });
+      archDlg.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && e.target.id === 'orch-ar-search' && e.target.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.target.value = '';
+          archiveSearch = '';
           renderArchiveListOnly();
         }
       });
@@ -7134,10 +7657,29 @@ function createOrchDrawer(ctx) {
 
     // Create Task Modal
     if (createDlg) {
+      const updateCreateGateHint = () => {
+        const hint = $('orch-cr-gate-hint');
+        if (!hint) return;
+        const isEpic = $('orch-cr-type')?.value === 'epic';
+        const hasVer = Boolean($('orch-cr-ver')?.value.trim() || $('orch-cr-ac')?.value.trim());
+        hint.hidden = isEpic || hasVer;
+      };
+      $('orch-cr-type')?.addEventListener('change', updateCreateGateHint);
+      $('orch-cr-ver')?.addEventListener('input', updateCreateGateHint);
+      $('orch-cr-ac')?.addEventListener('input', updateCreateGateHint);
       $('orch-cr-close')?.addEventListener('click', () => closeTopLayerDialog(createDlg));
       $('orch-cr-cancel')?.addEventListener('click', () => closeTopLayerDialog(createDlg));
       $('orch-create-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const taskType = $('orch-cr-type').value;
+        const verificationCmd = $('orch-cr-ver').value.trim();
+        const acceptanceCriteria = $('orch-cr-ac')?.value.trim() || '';
+        if (taskType !== 'epic' && !verificationCmd && !acceptanceCriteria) {
+          updateCreateGateHint();
+          showToast('非 Epic 原子任务需至少填写「验证命令」或「验收标准」', 'warn');
+          $('orch-cr-ver')?.focus();
+          return;
+        }
         const submitBtn = $('orch-cr-submit');
         await withButtonLoading(submitBtn, '创建中...', async () => {
           try {
@@ -7145,14 +7687,15 @@ function createOrchDrawer(ctx) {
               workspaceRoot: ctx.getWorkspaceRoot(),
               action: 'create',
               title: $('orch-cr-title-input').value.trim(),
-              taskType: $('orch-cr-type').value,
+              taskType,
               priority: $('orch-cr-prio').value,
               size: $('orch-cr-size').value,
               parentId: $('orch-cr-parent').value,
               dependsOn: $('orch-cr-deps').value.split(',').map(s => s.trim()).filter(Boolean),
               scope: $('orch-cr-scope').value.split(',').map(s => s.trim()).filter(Boolean),
               modelHint: $('orch-cr-model').value.trim(),
-              verificationCmd: $('orch-cr-ver').value.trim(),
+              verificationCmd,
+              acceptanceCriteria,
               description: $('orch-cr-desc').value.trim(),
               planMd: $('orch-cr-desc').value.trim()
             });
@@ -7238,7 +7781,7 @@ function createOrchDrawer(ctx) {
               </div>
               <div class="stack gap-1">
                 <label class="field-label" for="orch-ed-model">推荐模型</label>
-                <input id="orch-ed-model" name="modelHint" class="input mono" value="${esc(merged.modelHint || '')}" />
+                <input id="orch-ed-model" name="modelHint" list="orch-model-presets" class="input mono" placeholder="例如：Gemini Helium (High)" value="${esc(merged.modelHint || '')}" />
               </div>
             </div>
             <div class="orch-form-grid-2">
@@ -7280,6 +7823,7 @@ function createOrchDrawer(ctx) {
               <div><span class="text-muted">验收标准：</span><span>${esc(merged.acceptanceCriteria || '未设置')}</span></div>
               <div><span class="text-muted">Scope：</span><span class="mono">${esc((merged.scope || []).join(', ') || '未限定')}</span></div>
               <div><span class="text-muted">隔离模式：</span><span class="mono">${esc(merged.worktreeBranch || 'branch')}</span></div>
+              ${merged.startedAt > 0 ? `<div><span class="text-muted">执行耗时：</span><span class="mono">${esc(fmtDuration(merged.startedAt, merged.completedAt || (merged.status === 'review' && merged.reviewAt ? merged.reviewAt : Date.now())))}</span>${merged.reviewAt > 0 && merged.status === 'review' ? `<span class="text-muted"> · 待审 ${esc(fmtDuration(merged.reviewAt, Date.now()))}</span>` : ''}</div>` : ''}
             </div>
             <div class="orch-md-panel">${renderMarkdownSafe(merged.planMd || merged.description)}</div>
           </div>
@@ -7313,14 +7857,54 @@ function createOrchDrawer(ctx) {
       `;
     }
     const comments = merged.comments || [];
+    const attachments = merged.attachments || [];
+    const renderCommentMeta = (c) => {
+      if (c.kind !== 'review') {
+        return `<span class="badge badge-secondary">${esc(COMMENT_KIND_LABELS[c.kind] || c.kind)}</span>`;
+      }
+      const roundLabel = c.meta?.round ? `Review #${c.meta.round}` : 'Review';
+      const verdict = c.meta?.verdict;
+      const verdictBadge = verdict === 'pass'
+        ? '<span class="badge orch-badge-done">通过</span>'
+        : (verdict === 'changes_requested' ? '<span class="badge orch-badge-review">需修改</span>' : '');
+      return `<span class="badge badge-secondary">${esc(roundLabel)}</span>${verdictBadge}`;
+    };
+    const attachmentsHtml = `
+      <div class="stack gap-2">
+        <div class="row-between gap-2">
+          <span class="text-xs font-semibold text-muted">图片附件 (${attachments.length}) · 支持 Ctrl+V 粘贴</span>
+          <button type="button" class="btn btn-outline btn-xs" data-dr-pick-att="1">上传图片</button>
+          <input type="file" id="orch-dr-att-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+        </div>
+        ${attachments.length > 0 ? `
+          <div class="orch-att-grid">
+            ${attachments.map(a => `
+              <div class="orch-att-card">
+                ${a.dataUrl
+                  ? `<img class="orch-att-thumb" src="${a.dataUrl}" alt="${esc(a.filename)}" loading="lazy" />`
+                  : `<div class="orch-att-placeholder mono text-2xs text-muted">${a.missing ? '文件已缺失' : '预览超限 (>2MB)'}</div>`}
+                <div class="orch-att-meta">
+                  <span class="truncate text-2xs mono" title="${esc(a.filename)}">${esc(a.filename)}</span>
+                  <div class="row gap-1 shrink-0">
+                    <span class="text-2xs text-muted mono">${esc(fmtByteSize(a.byteSize))}</span>
+                    <button type="button" class="btn btn-ghost btn-xs" data-dr-del-att="${esc(a.id)}" aria-label="删除附件 ${esc(a.filename)}">移除</button>
+                  </div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
     return `
       <div class="stack gap-3">
+        ${attachmentsHtml}
         <div class="orch-comments-list">
           ${comments.length > 0 ? comments.map(c => `
-            <div class="orch-comment-item">
+            <div class="orch-comment-item${c.kind === 'review' ? ' is-review' : ''}">
               <div class="row-between gap-2 text-2xs">
                 <div class="row gap-2">
-                  <span class="badge badge-secondary">${esc(COMMENT_KIND_LABELS[c.kind] || c.kind)}</span>
+                  ${renderCommentMeta(c)}
                   <span class="font-semibold">${esc(c.author)}</span>
                 </div>
                 <span class="mono text-muted">${esc(fmtRelative(c.createdAt))}</span>
@@ -7334,12 +7918,13 @@ function createOrchDrawer(ctx) {
           <div class="row gap-2">
             <select name="kind" class="orch-select orch-select-sm orch-comment-kind" aria-label="评论类型">
               <option value="note">Note</option>
+              <option value="review">Review</option>
               <option value="question">Question</option>
               <option value="permission">Permission</option>
               <option value="plan">Plan</option>
             </select>
           </div>
-          <textarea name="body" class="orch-textarea" rows="3" placeholder="输入评审意见、提问或授权说明..."></textarea>
+          <textarea name="body" class="orch-textarea" rows="3" placeholder="输入评审意见、提问或授权说明（可直接 Ctrl+V 粘贴截图）..."></textarea>
           <div class="row justify-end gap-2">
             <button type="submit" class="btn btn-primary btn-xs">发送评论</button>
           </div>
@@ -7477,13 +8062,15 @@ function createOrchDrawer(ctx) {
       </div>
 
       <div class="orch-drawer-body">
-        ${zombieBanner}
-        ${reviewBanner}
-        ${telCard}
+        <div id="orch-dr-live-slot" class="stack gap-3">
+          ${zombieBanner}
+          ${reviewBanner}
+          ${telCard}
+        </div>
         <div class="tabs-list" role="tablist">
           <button type="button" role="tab" class="tabs-trigger" data-dr-tab="plan" aria-selected="${activeDrawerTab === 'plan'}">计划与验收</button>
           <button type="button" role="tab" class="tabs-trigger" data-dr-tab="walkthrough" aria-selected="${activeDrawerTab === 'walkthrough'}">Walkthrough</button>
-          <button type="button" role="tab" class="tabs-trigger" data-dr-tab="comments" aria-selected="${activeDrawerTab === 'comments'}">评论 (${(merged.comments || []).length})</button>
+          <button type="button" role="tab" class="tabs-trigger" data-dr-tab="comments" aria-selected="${activeDrawerTab === 'comments'}">评论 (${(merged.comments || []).length}${(merged.attachments || []).length > 0 ? ` · ${merged.attachments.length} 附件` : ''})</button>
         </div>
         <div id="orch-dr-tab-panel">${buildTaskDrawerTabBody(merged)}</div>
       </div>
@@ -7742,7 +8329,7 @@ function createOrchDrawer(ctx) {
         </div>
         <div class="row gap-1 shrink-0">
           <button type="button" class="btn btn-outline btn-xs" data-ar-restore="${esc(t.id)}">恢复</button>
-          <button type="button" class="btn btn-destructive btn-xs" data-ar-delete="${esc(t.id)}">删除</button>
+          <button type="button" class="btn btn-xs ${confirmArchiveDeleteId === t.id ? 'btn-destructive-solid' : 'btn-destructive'}" data-ar-delete="${esc(t.id)}">${confirmArchiveDeleteId === t.id ? '确认删除' : '删除'}</button>
         </div>
       </div>
     `).join('') : renderEmptyState('暂无归档任务', '', '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>', { compact: true });
@@ -7790,6 +8377,8 @@ function createOrchDrawer(ctx) {
     wireEventsOnce();
     const form = $('orch-create-form');
     if (form) form.reset();
+    const hint = $('orch-cr-gate-hint');
+    if (hint) hint.hidden = true;
     const epics = (ctx.getBoard()?.tasks || []).filter(t => t.taskType === 'epic');
     const parentSel = $('orch-cr-parent');
     if (parentSel) {
@@ -7818,9 +8407,104 @@ function createOrchDrawer(ctx) {
     requestAnimationFrame(() => $('orch-rj-reason')?.focus());
   }
 
+  function syncOpenDrawer(board) {
+    const dlg = $('orch-task-drawer');
+    if (!dlg || !dlg.open || !activeTaskId || isEditingPlan) return;
+    const boardTask = (board?.tasks || []).find(t => t.id === activeTaskId);
+    const prev = ctx.getLastDetailTask();
+    if (!boardTask || !prev || prev.id !== activeTaskId) return;
+    const statusChanged = boardTask.status !== prev.status || boardTask.commentCount !== prev.commentCount || boardTask.attachmentCount !== prev.attachmentCount;
+    const typingComment = document.activeElement?.closest('#orch-dr-comment-form');
+    if (statusChanged && !typingComment) {
+      openTaskDrawer(activeTaskId, { keepOpen: true });
+      return;
+    }
+    const merged = {
+      ...prev,
+      status: boardTask.status,
+      lockedScope: boardTask.lockedScope,
+      telemetry: boardTask.telemetry,
+      zombieAlert: boardTask.zombieAlert,
+      zombieReason: boardTask.zombieReason,
+      depStatus: boardTask.depStatus
+    };
+    ctx.setLastDetailTask(merged);
+    const liveSlot = $('orch-dr-live-slot');
+    if (!liveSlot) return;
+    const tel = merged.telemetry;
+    const mode = board?.mode || 'supervised';
+    const zombieBanner = merged.zombieAlert
+      ? `
+        <div class="alert alert-warn">
+          <div class="alert-body">
+            <svg class="icon alert-icon" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+            <div class="min-w-0">
+              <div class="alert-title">会话已中断</div>
+              <div class="alert-desc">${esc(merged.zombieReason)}</div>
+            </div>
+          </div>
+          <div class="alert-actions">
+            ${merged.subagentId ? `<button type="button" class="btn btn-outline btn-xs" data-jump-conv="${esc(merged.subagentId)}" data-jump-title="${esc(merged.title)}">跳转会话</button>` : ''}
+            <button type="button" class="btn btn-primary btn-xs" data-orch-requeue="${esc(merged.id)}">重新派发</button>
+          </div>
+        </div>
+      `
+      : '';
+    const reviewBanner = merged.status === 'review'
+      ? `
+        <div class="alert orch-alert-review">
+          <div class="alert-body">
+            <svg class="icon alert-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>
+            <div class="min-w-0">
+              <div class="alert-title">${mode === 'supervised' ? '监督模式 · 等待人工批准' : '待查收'}</div>
+              ${merged.lockedScope ? `<div class="alert-desc">已锁定文件作用域：${esc((merged.scope || []).join(', ') || '全局')}</div>` : ''}
+            </div>
+          </div>
+          <div class="alert-actions">
+            <button type="button" class="btn btn-outline btn-xs" data-orch-reject="${esc(merged.id)}">退回重做</button>
+            <button type="button" class="btn btn-primary btn-xs" data-orch-approve="${esc(merged.id)}">批准通过</button>
+          </div>
+        </div>
+      `
+      : '';
+    const telDotCls = tel?.isRunning || merged.status === 'in_progress'
+      ? 'orch-dot-running pulse'
+      : (merged.zombieAlert || merged.status === 'review' ? 'orch-dot-review' : (merged.status === 'done' ? 'orch-dot-done' : 'orch-dot-todo'));
+    const telCard = tel && merged.subagentId
+      ? `
+        <div class="card-subtle stack gap-2">
+          <div class="row-between gap-2">
+            <div class="row gap-2 min-w-0">
+              <span class="dot ${telDotCls}"></span>
+              <span class="text-xs font-semibold truncate">${esc(merged.subagentRole || 'Subagent')} · ${esc(merged.subagentId.slice(0, 8))}</span>
+              ${tel.estimatedCostFormatted ? `<span class="badge badge-secondary mono shrink-0">${esc(tel.estimatedCostFormatted)}</span>` : ''}
+            </div>
+            <div class="row gap-1 shrink-0">
+              <button type="button" class="btn btn-outline btn-xs" data-jump-conv="${esc(merged.subagentId)}" data-jump-title="${esc(merged.title)}">跳转会话</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-open-session="${esc(merged.subagentId)}">上下文诊断</button>
+            </div>
+          </div>
+          ${tel.focus ? `<div class="text-xs text-muted">${esc(tel.focus)}</div>` : ''}
+          <div class="row-wrap gap-3 mono text-2xs text-muted">
+            ${tel.currentModel ? `<span>模型 ${esc(tel.currentModel)}</span>` : ''}
+            ${tel.latestContextTokens > 0 ? `<span>上下文 ${fmtCompact(tel.latestContextTokens)}</span>` : ''}
+            <span>${tel.stepCount || 0} steps</span>
+            ${tel.stepsTotal > 0 ? `<span>步骤 ${tel.stepsDone}/${tel.stepsTotal}</span>` : ''}
+          </div>
+        </div>
+      `
+      : '';
+    const nextHtml = `${zombieBanner}${reviewBanner}${telCard}`;
+    if (liveSlot.dataset.liveSig !== nextHtml) {
+      liveSlot.dataset.liveSig = nextHtml;
+      liveSlot.innerHTML = nextHtml;
+    }
+  }
+
   function resetWorkspaceState() {
     productState = null;
     productLoading = false;
+    confirmArchiveDeleteId = '';
   }
 
   return {
@@ -7829,6 +8513,8 @@ function createOrchDrawer(ctx) {
     openArchiveDrawer,
     openCreateDialog,
     openRejectDialog,
+    syncOpenDrawer,
+    isEditing: () => isEditingPlan,
     resetWorkspaceState
   };
 }
@@ -7856,8 +8542,9 @@ const state = {
   orchWorkspaceRoot: '',
   orchVersion: null,
   orchTelemetrySig: '',
+  orchWorkspacesSig: '',
   orchLastDetailTask: null,
-  orchFilters: { query: '', kind: 'all', priority: '', model: '' },
+  orchFilters: { query: '', kind: 'all', epicId: '', priority: '', model: '' },
   heatmap: null,
   analytics: null,
   analyticsRange: 'today',
@@ -7875,9 +8562,12 @@ const state = {
 
 let sessionReqSeq = 0;
 let analyticsReqSeq = 0;
+let orchReqSeq = 0;
 let tasksPolling = false;
 let orchPolling = false;
 let accountsPolling = false;
+let confirmApproveAll = false;
+let confirmApproveAllTimer = null;
 let heatmapCellByDate = new Map();
 let lastTasksRenderSig = '';
 let lastTasksRenderAt = 0;
@@ -8849,6 +9539,22 @@ function syncOrchHeaderControls(board) {
     if (dot) dot.className = `dot ${mode === 'autonomous' ? 'running' : 'warn'}`;
   }
 
+  const concSel = $('orch-concurrency-select');
+  if (concSel) {
+    const val = String(Math.max(1, Math.min(8, Number(board.maxConcurrency) || 4)));
+    if (concSel.value !== val) concSel.value = val;
+  }
+
+  const approveAllBtn = $('orch-approve-all-btn');
+  if (approveAllBtn) {
+    const revCnt = Number(board.counts?.review) || 0;
+    approveAllBtn.hidden = revCnt === 0;
+    if (revCnt === 0 && confirmApproveAll) {
+      confirmApproveAll = false;
+      approveAllBtn.textContent = '全部批准';
+    }
+  }
+
   const archCount = $('orch-archive-count');
   if (archCount) archCount.textContent = String(board.counts?.archived || 0);
 
@@ -8871,6 +9577,7 @@ function applyOrchBoardPayload(board) {
   if (board.workspaceRoot) state.orchWorkspaceRoot = board.workspaceRoot;
   state.orchVersion = board.version ?? null;
   state.orchTelemetrySig = board.telemetrySig || '';
+  if (board.workspacesSig !== undefined) state.orchWorkspacesSig = board.workspacesSig || '';
 
   syncOrchHeaderControls(board);
 
@@ -8893,30 +9600,39 @@ function applyOrchBoardPayload(board) {
   });
 
   renderActiveOrchSubview(false);
+  orchDrawer.syncOpenDrawer?.(board);
 }
 
 async function loadOrchBoard(force = false, { includeArchived = false } = {}) {
   if (orchPolling && !force) return;
+  const reqSeq = ++orchReqSeq;
   orchPolling = true;
   try {
     const res = await callTool('app_orch_get_board', {
       workspaceRoot: state.orchWorkspaceRoot || '',
       sinceVersion: force ? null : state.orchVersion,
       sinceTelemetrySig: force ? '' : state.orchTelemetrySig,
+      sinceWorkspacesSig: force ? '' : state.orchWorkspacesSig,
       includeArchived: Boolean(includeArchived)
     });
+    if (reqSeq !== orchReqSeq) return;
     if (res?.unchanged) {
       state.orchVersion = res.version ?? state.orchVersion;
       state.orchTelemetrySig = res.telemetrySig || state.orchTelemetrySig;
+      if (res.workspacesSig !== undefined) state.orchWorkspacesSig = res.workspacesSig || '';
+      if (Array.isArray(res.knownWorkspaces) && state.orchBoard) {
+        state.orchBoard.knownWorkspaces = res.knownWorkspaces;
+        syncOrchHeaderControls(state.orchBoard);
+      }
       renderActiveOrchSubview(false);
       return;
     }
     applyOrchBoardPayload(res);
     updateSyncClock();
   } catch (err) {
-    if (force) showToast(`加载编排看板失败: ${err.message}`, 'error');
+    if (reqSeq === orchReqSeq && force) showToast(`加载编排看板失败: ${err.message}`, 'error');
   } finally {
-    orchPolling = false;
+    if (reqSeq === orchReqSeq) orchPolling = false;
   }
 }
 
@@ -9990,6 +10706,114 @@ function setPresetRadioSelection(preset) {
   }
 }
 
+const GATE_STATUS_LABEL = {
+  available: '可用',
+  patched: '已打',
+  not_present: '无点位',
+  native: '原生',
+  unsupported: '不支持',
+  missing: '未知',
+  error: '出错'
+};
+
+/**
+ * Renders the per-gate patch-site chips for one binary. Everything comes from the
+ * probe report (which sites exist / are applied), never from the app version string.
+ */
+function renderGateChips(info, elId) {
+  const el = $(elId);
+  if (!el) return;
+  el.innerHTML = '';
+  const gates = info?.capabilities?.gates || {};
+  const addChip = (text, st, g) => {
+    const chip = document.createElement('span');
+    const ok = st === 'available' || st === 'patched' || st === 'native';
+    const neutral = st === 'not_present';
+    chip.className = `badge gate-chip ${ok ? 'badge-ok' : neutral ? 'badge-secondary' : 'badge-warn'}`;
+    chip.textContent = text;
+    chip.title = [g?.label, g?.symbol, g?.detail].filter(Boolean).join(' · ');
+    el.appendChild(chip);
+  };
+  for (const [id, short] of [['gate3a', '3A'], ['gate3b', '3B'], ['gateS', 'S']]) {
+    const g = gates[id];
+    if (!g) continue;
+    const st = g.status || 'missing';
+    addChip(`${short} ${GATE_STATUS_LABEL[st] || st}`, st, g);
+  }
+  const g1 = gates.gate1;
+  const g2 = gates.gate2;
+  const bothGone = g1 && g2 && g1.status === 'not_present' && g2.status === 'not_present';
+  if (bothGone) {
+    addChip('1/2 无点位', 'not_present', { label: `${g1.label} / ${g2.label}`, detail: '窗口档位选择机制在当前版本已移除' });
+  } else {
+    for (const [id, short] of [['gate1', '1'], ['gate2', '2']]) {
+      const g = gates[id];
+      if (!g) continue;
+      addChip(`${short} ${GATE_STATUS_LABEL[g.status] || g.status}`, g.status, g);
+    }
+  }
+  const env = gates.envfix;
+  if (env && env.status !== 'not_present') {
+    addChip(`ENV ${GATE_STATUS_LABEL[env.status] || env.status}`, env.status, env);
+  }
+}
+
+function optionAvailability(targets, name) {
+  const caps = targets.filter((t) => t?.capabilities?.options);
+  if (caps.length === 0) return { known: false, available: true, reason: '' };
+  const opts = caps.map((t) => t.capabilities.options[name]).filter(Boolean);
+  const available = opts.some((o) => o.available);
+  const reason = available ? '' : (opts.find((o) => o.reason)?.reason || '点位报告：不可用');
+  return { known: true, available, reason };
+}
+
+function renderConfigReport(config, d) {
+  const vEl = $('sy-config-version');
+  if (vEl) {
+    const dv = d?.desktop?.appVersion;
+    const cv = d?.cli?.appVersion;
+    vEl.textContent = `桌面端 ${dv ? `v${dv}` : '--'} · CLI ${cv ? `v${cv}` : '--'}`;
+  }
+  const cli = config?.cliSettings;
+  const pathEl = $('sy-config-cli-path');
+  const jsonEl = $('sy-config-cli-json');
+  if (pathEl) pathEl.textContent = cli ? `${cli.path}${cli.exists ? '' : ' (不存在)'}` : '--';
+  if (jsonEl) jsonEl.textContent = cli?.config ? JSON.stringify(cli.config, null, 2) : '(未能读取)';
+
+  const env = config?.env || {};
+  const canWriteShellRc = Boolean(config?.shellRc?.path);
+  const input = $('sy-env-input');
+  const saveBtn = $('sy-env-save');
+  const clearBtn = $('sy-env-clear');
+  if (input) {
+    if (document.activeElement !== input) {
+      input.value = env.configured || env.value || '';
+    }
+    input.disabled = !canWriteShellRc;
+  }
+  if (saveBtn) {
+    saveBtn.disabled = !canWriteShellRc;
+    saveBtn.title = canWriteShellRc ? '为空时默认写入 900000' : '当前平台不支持自动写入 shell 配置';
+  }
+  if (clearBtn) {
+    clearBtn.disabled = !canWriteShellRc;
+    clearBtn.title = canWriteShellRc ? '' : '当前平台不支持自动写入 shell 配置';
+  }
+  const info = $('sy-env-info');
+  if (info) {
+    const parts = [];
+    if (env.value) parts.push(`当前进程 env: ${env.value}`);
+    if (env.configured) parts.push(`已写入配置: ${env.configured}`);
+    if (!env.value && !env.configured) parts.push('当前未设置（1.6.0 自动压缩上限默认 512K，可覆盖为 900K）');
+    if (canWriteShellRc) {
+      parts.push(`写入位置: ${config.shellRc.path}`);
+    } else {
+      parts.push('当前平台不支持自动写入 shell 配置，请在系统环境变量中手动设置 AGY_CLI_AUTO_COMPACT_OVERRIDE');
+    }
+    info.textContent = parts.join(' · ');
+  }
+}
+
 function renderUnlockStatus(d) {
   const preset = d.activePreset || '512k';
   setPresetRadioSelection(preset);
@@ -9999,24 +10823,101 @@ function renderUnlockStatus(d) {
   badge.textContent = unlocked ? '已解锁' : '官方默认 (256K)';
   badge.className = `badge ${unlocked ? 'badge-ok' : ''}`;
 
-  const renderTarget = (info, badgeId, pathId) => {
+  const renderTarget = (info, badgeId, pathId, gatesId) => {
     const b = $(badgeId);
     const p = $(pathId);
     if (!info || !info.exists) {
       b.textContent = '未找到';
       b.className = 'badge shrink-0';
       p.textContent = '未检测到可执行文件';
+      renderGateChips(null, gatesId);
       return;
     }
     b.textContent = info.isUnlocked ? `已解锁${info.appVersion ? ` · v${info.appVersion}` : ''}` : `未解锁${info.appVersion ? ` · v${info.appVersion}` : ''}`;
     b.className = `badge shrink-0 ${info.isUnlocked ? 'badge-ok' : 'badge-warn'}`;
     p.textContent = info.path || '--';
+    renderGateChips(info, gatesId);
   };
-  renderTarget(d.desktop, 'sy-desktop-badge', 'sy-desktop-path');
-  renderTarget(d.cli, 'sy-cli-badge', 'sy-cli-path');
+  renderTarget(d.desktop, 'sy-desktop-badge', 'sy-desktop-path', 'sy-desktop-gates');
+  renderTarget(d.cli, 'sy-cli-badge', 'sy-cli-path', 'sy-cli-gates');
+
+  const targets = [d.desktop, d.cli].filter((i) => i && i.exists);
+
+  // Preset cards: availability comes from the probe report (Gate 3A site).
+  const presetOptions = { '256k': 'preset256k', '512k': 'preset512k', '900k': 'preset900k' };
+  for (const card of document.querySelectorAll('#sy-preset-group [role="radio"]')) {
+    const av = optionAvailability(targets, presetOptions[card.dataset.preset] || '');
+    card.disabled = !av.available;
+    card.setAttribute('aria-disabled', String(!av.available));
+    card.title = av.available ? '' : av.reason;
+  }
+
+  const hint = $('sy-preset-hint');
+  if (hint) {
+    const lines = [];
+    for (const p of ['preset512k', 'preset900k']) {
+      const av = optionAvailability(targets, p);
+      if (av.known && !av.available && av.reason) lines.push(av.reason);
+    }
+    for (const t of targets) {
+      for (const n of (t.capabilities?.notes || [])) {
+        if (!lines.includes(n)) lines.push(n);
+      }
+    }
+    hint.hidden = lines.length === 0;
+    hint.innerHTML = '';
+    for (const line of lines) {
+      const chip = document.createElement('span');
+      chip.className = 'hint-chip';
+      chip.textContent = line;
+      hint.appendChild(chip);
+    }
+  }
 
   const hasBackup = Boolean(d.desktop?.hasBackup || d.cli?.hasBackup);
-  $('sy-restore-btn').disabled = !hasBackup;
+  const restoreAv = optionAvailability(targets, 'restore');
+  $('sy-restore-btn').disabled = !hasBackup || !restoreAv.available;
+  $('sy-restore-btn').title = restoreAv.available ? '' : restoreAv.reason;
+
+  const unlockAv = optionAvailability(targets, 'unlock');
+  const unlockBtn = $('sy-unlock-btn');
+  if (unlockBtn) {
+    unlockBtn.disabled = !unlockAv.available;
+    unlockBtn.title = unlockAv.available ? '' : unlockAv.reason;
+  }
+
+  renderAssessorStatus(d);
+  renderConfigReport(d.config, d);
+}
+
+function renderAssessorStatus(d) {
+  const chk = $('sy-assessor-chk');
+  const badge = $('sy-assessor-badge');
+  if (!chk || !badge) return;
+  const setState = (el, info) => {
+    if (!el) return;
+    const name = el.id === 'sy-assessor-cli' ? 'agy CLI' : '桌面端';
+    if (!info || !info.exists) {
+      el.textContent = `${name} 未找到`;
+      el.className = 'badge badge-secondary';
+      return;
+    }
+    el.textContent = `${name} ${info.assessorDisabled ? '已绕过' : '审查中'}${info.appVersion ? ` · v${info.appVersion}` : ''}`;
+    el.className = `badge ${info.assessorDisabled ? 'badge-ok' : 'badge-warn'}`;
+  };
+  setState($('sy-assessor-desktop'), d.desktop);
+  setState($('sy-assessor-cli'), d.cli);
+
+  const targets = [d.desktop, d.cli].filter((i) => i && i.exists);
+  const av = optionAvailability(targets, 'assessor');
+  const usable = targets.length > 0 && av.available;
+  const allOff = targets.length > 0 && targets.every((i) => i.assessorDisabled);
+  chk.disabled = !usable;
+  chk.title = usable ? '' : av.reason;
+  chk.checked = allOff && usable;
+  badge.textContent = !usable ? '不可用' : allOff ? '已绕过' : targets.some((i) => i.assessorDisabled) ? '部分绕过' : '审查中';
+  badge.title = usable ? '' : av.reason;
+  badge.className = `badge ${!usable || !targets.some((i) => i.assessorDisabled) ? 'badge-warn' : allOff ? 'badge-ok' : 'badge-secondary'}`;
 }
 
 async function loadUpdateStatus(force = false) {
@@ -10676,8 +11577,59 @@ function wireEvents() {
     state.orchWorkspaceRoot = e.target.value || '';
     state.orchVersion = null;
     state.orchTelemetrySig = '';
+    state.orchFilters.epicId = '';
+    const epicSel = $('orch-epic-filter');
+    if (epicSel) epicSel.value = '';
+    orchDag.resetWorkspaceState?.();
     orchDrawer.resetWorkspaceState?.();
     loadOrchBoard(true);
+  });
+
+  $('orch-concurrency-select')?.addEventListener('change', async (e) => {
+    const nextConc = Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 4));
+    try {
+      const res = await callTool('app_orch_mutate_task', {
+        workspaceRoot: state.orchWorkspaceRoot || '',
+        action: 'set_mode',
+        maxConcurrency: nextConc
+      });
+      if (res.board) applyOrchBoardPayload(res.board);
+      showToast(`最大并行子代理数已调整为 ${nextConc}`, 'ok');
+    } catch (err) {
+      showToast(`调整并发数失败: ${err.message}`, 'error');
+      loadOrchBoard(true);
+    }
+  });
+
+  $('orch-approve-all-btn')?.addEventListener('click', async () => {
+    const btn = $('orch-approve-all-btn');
+    if (!btn) return;
+    if (!confirmApproveAll) {
+      confirmApproveAll = true;
+      btn.textContent = '确认全部批准';
+      if (confirmApproveAllTimer) clearTimeout(confirmApproveAllTimer);
+      confirmApproveAllTimer = setTimeout(() => {
+        confirmApproveAll = false;
+        if (btn) btn.textContent = '全部批准';
+      }, 4000);
+      return;
+    }
+    confirmApproveAll = false;
+    if (confirmApproveAllTimer) clearTimeout(confirmApproveAllTimer);
+    btn.textContent = '全部批准';
+    await withButtonLoading(btn, '批准中...', async () => {
+      try {
+        const res = await callTool('app_orch_mutate_task', {
+          workspaceRoot: state.orchWorkspaceRoot || '',
+          action: 'approve_all',
+          epicId: state.orchFilters.epicId || ''
+        });
+        if (res.board) applyOrchBoardPayload(res.board);
+        showToast(`已批量批准 ${res.count || 0} 个待查收任务`, 'ok');
+      } catch (err) {
+        showToast(`批量批准失败: ${err.message}`, 'error');
+      }
+    });
   });
 
   $('orch-mode-toggle')?.addEventListener('click', async () => {
@@ -10704,6 +11656,17 @@ function wireEvents() {
     state.orchFilters.query = e.target.value || '';
     if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
   });
+  $('orch-search')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (e.target.value) {
+        e.target.value = '';
+        state.orchFilters.query = '';
+        if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
+      }
+      e.target.blur();
+    }
+  });
 
   $('orch-kind-filter')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-kind]');
@@ -10712,6 +11675,11 @@ function wireEvents() {
     for (const b of $('orch-kind-filter').querySelectorAll('[data-kind]')) {
       b.setAttribute('aria-pressed', String(b === btn));
     }
+    if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
+  });
+
+  $('orch-epic-filter')?.addEventListener('change', (e) => {
+    state.orchFilters.epicId = e.target.value || '';
     if (state.orchBoard) orchBoard.render(state.orchBoard, state.orchFilters);
   });
 
@@ -10800,20 +11768,64 @@ function wireEvents() {
     withButtonLoading($('sy-recheck-btn'), '检测中...', () => loadUnlockStatus(true))
   );
   $('sy-unlock-btn').addEventListener('click', () =>
-    withButtonLoading($('sy-unlock-btn'), '解锁中...', async () => {
+    withButtonLoading($('sy-unlock-btn'), '应用中...', async () => {
       $('sy-log-card').hidden = false;
-      $('sy-log-box').textContent = '正在执行上下文门禁解锁...';
+      const preset = document.querySelector('#sy-preset-group [role="radio"][aria-checked="true"]')?.dataset.preset || '512k';
+      const assessor = Boolean($('sy-assessor-chk')?.checked);
+      $('sy-log-box').textContent = `正在按所选项应用点位（档位 ${preset.toUpperCase()}${assessor ? ' + 绕过工具验证' : ''}）...`;
       try {
-        const res = await callTool('app_unlock_action', { action: 'unlock', target: 'all' });
+        const res = await callTool('app_unlock_action', { action: 'unlock', target: 'all', preset, assessor, contextUnlock: true });
         $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
-        showToast(res.message || (res.success ? '解锁完成，重启 Antigravity 后生效' : '解锁失败'), res.success ? 'ok' : 'error');
+        showToast(res.message || (res.success ? '已按选项应用，重启 Antigravity 后生效' : '应用失败'), res.success ? 'ok' : 'error');
         await loadUnlockStatus(true);
       } catch (err) {
         $('sy-log-box').textContent = err.message;
-        showToast(`解锁异常: ${err.message}`, 'error');
+        showToast(`应用异常: ${err.message}`, 'error');
       }
     })
   );
+
+  $('sy-env-save').addEventListener('click', () =>
+    withButtonLoading($('sy-env-save'), '写入中...', async () => {
+      const val = ($('sy-env-input')?.value || '').trim() || '900000';
+      try {
+        const res = await callTool('app_unlock_action', { action: 'env', value: val });
+        showToast(res.message || (res.success ? `已写入 ${val}` : '写入失败'), res.success ? 'ok' : 'error');
+        await loadUnlockStatus(true);
+      } catch (err) {
+        showToast(`写入失败: ${err.message}`, 'error');
+      }
+    })
+  );
+
+  $('sy-env-clear').addEventListener('click', () =>
+    withButtonLoading($('sy-env-clear'), '清除中...', async () => {
+      try {
+        const res = await callTool('app_unlock_action', { action: 'env', value: '' });
+        showToast(res.message || (res.success ? '已清除' : '清除失败'), res.success ? 'ok' : 'error');
+        await loadUnlockStatus(true);
+      } catch (err) {
+        showToast(`清除失败: ${err.message}`, 'error');
+      }
+    })
+  );
+
+  $('sy-assessor-chk').addEventListener('change', async () => {
+    const chk = $('sy-assessor-chk');
+    const disabled = chk.checked;
+    chk.disabled = true;
+    $('sy-log-card').hidden = false;
+    $('sy-log-box').textContent = disabled ? '正在绕过工具验证...' : '正在恢复工具验证...';
+    try {
+      const res = await callTool('app_unlock_action', { action: 'assessor', disabled, target: 'all' });
+      $('sy-log-box').textContent = res.output || res.message || JSON.stringify(res, null, 2);
+      showToast(res.message || (res.success ? (disabled ? '已绕过工具验证，重启 Antigravity 后生效' : '工具验证已恢复') : '操作失败'), res.success ? 'ok' : 'error');
+    } catch (err) {
+      $('sy-log-box').textContent = err.message;
+      showToast(`操作异常: ${err.message}`, 'error');
+    }
+    await loadUnlockStatus(true);
+  });
 
   $('sy-restore-btn').addEventListener('click', () =>
     withButtonLoading($('sy-restore-btn'), '还原中...', async () => {
@@ -11007,7 +12019,13 @@ async function init() {
   }, 5000);
 
   setInterval(() => {
-    if (document.hidden || document.querySelector('dialog[open]')) return;
+    if (document.hidden) return;
+    // Allow live board + read-only task drawer telemetry refresh while pausing on edit/modal dialogs
+    const blockingModalOpen = Boolean(
+      document.querySelector('#orch-create-dialog[open], #orch-reject-dialog[open], #orch-product-drawer[open], #orch-archive-drawer[open]')
+      || orchDrawer.isEditing?.()
+    );
+    if (blockingModalOpen) return;
     if (state.activeNav === 'tasks' && (state.tasksSubview === 'board' || state.tasksSubview === 'dag')) {
       loadOrchBoard(false);
     }

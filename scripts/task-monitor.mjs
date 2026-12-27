@@ -29,6 +29,8 @@ try {
 }
 
 const APP_DATA_DIR = process.env.ANTIGRAVITY_APP_DATA_DIR || path.join(os.homedir(), '.gemini', 'antigravity');
+const GEMINI_CONFIG_DIR = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.gemini', 'config');
+const PROJECTS_DIR = path.join(GEMINI_CONFIG_DIR, 'projects');
 const PLUGIN_DATA_DIR = path.join(APP_DATA_DIR, 'plugin_data', 'agy-context');
 const DISMISSED_UNREAD_FILE = path.join(PLUGIN_DATA_DIR, 'dismissed-unread.json');
 const UNREAD_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -823,128 +825,237 @@ function isInternalWorkspacePath(resolvedPath) {
   return false;
 }
 
+function getProjectsDirSignature() {
+  try {
+    if (!fs.existsSync(PROJECTS_DIR)) return 'none';
+    const dirStat = fs.statSync(PROJECTS_DIR);
+    const files = fs.readdirSync(PROJECTS_DIR).filter(f => f.endsWith('.json')).sort();
+    const parts = [String(Math.floor(dirStat.mtimeMs))];
+    for (const f of files) {
+      try {
+        const st = fs.statSync(path.join(PROJECTS_DIR, f));
+        parts.push(`${f}:${Math.floor(st.mtimeMs)}`);
+      } catch {}
+    }
+    return parts.join('|');
+  } catch {
+    return 'err';
+  }
+}
+
+function readAntigravityProjects() {
+  const projects = [];
+  try {
+    if (!fs.existsSync(PROJECTS_DIR)) return projects;
+    const files = fs.readdirSync(PROJECTS_DIR).filter(f => f.endsWith('.json'));
+    for (const f of files) {
+      const fullPath = path.join(PROJECTS_DIR, f);
+      try {
+        const st = fs.statSync(fullPath);
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        const resources = Array.isArray(parsed?.projectResources?.resources)
+          ? parsed.projectResources.resources
+          : [];
+        if (resources.length === 0) continue;
+        let folderUri = '';
+        for (const r of resources) {
+          const uri = r?.folderUri || r?.gitFolder?.folderUri || '';
+          if (uri) {
+            folderUri = uri;
+            break;
+          }
+        }
+        if (!folderUri) continue;
+        const ws = parseWorkspaceInfo([folderUri]);
+        if (!ws.workspacePath) continue;
+        const resolvedWsPath = path.resolve(ws.workspacePath);
+        if (isInternalWorkspacePath(resolvedWsPath)) continue;
+        if (!fs.existsSync(resolvedWsPath)) continue;
+        projects.push({
+          projectId: String(parsed?.id || '').trim(),
+          projectName: String(parsed?.name || ws.workspaceName || path.basename(resolvedWsPath)).trim(),
+          workspacePath: resolvedWsPath,
+          mtimeMs: Number(st.mtimeMs) || 0
+        });
+      } catch {
+        // Ignore malformed individual project json
+      }
+    }
+  } catch {
+    // Ignore unreadable projects directory
+  }
+  return projects;
+}
+
 /**
- * List distinct known user Project workspace paths ordered by recent conversation activity.
- * Excludes nested subagent sessions and internal worktree directories.
- * Cached in memory for 30s to avoid repeatedly opening per-workspace orchestrator SQLite files.
- * @param {number} [limit=16]
- * @returns {Array<{ workspaceName: string, workspacePath: string, lastModifiedMs: number, hasOrchDb: boolean, activeTaskCount: number }>}
+ * List distinct known user Project workspace paths synchronized with Antigravity's
+ * registered projects (~/.gemini/config/projects/*.json) and enriched with recent
+ * conversation activity and orchestrator active task counts.
+ * Cache invalidates immediately whenever ~/.gemini/config/projects changes on disk.
+ * @param {number} [limit=64]
+ * @returns {Array<{ workspaceName: string, workspacePath: string, lastModifiedMs: number, hasOrchDb: boolean, activeTaskCount: number, isAntigravityProject?: boolean }>}
  */
-export function listKnownWorkspaces(limit = 16) {
-  const parsedLimit = limit === undefined || limit === null ? 16 : Number(limit);
-  const requestedLimit = Number.isFinite(parsedLimit) ? Math.max(0, Math.floor(parsedLimit)) : 16;
+export function listKnownWorkspaces(limit = 64) {
+  const parsedLimit = limit === undefined || limit === null ? 64 : Number(limit);
+  const requestedLimit = Number.isFinite(parsedLimit) ? Math.max(0, Math.floor(parsedLimit)) : 64;
   if (requestedLimit === 0) return [];
 
   const now = Date.now();
+  const projectsSig = getProjectsDirSignature();
   if (
     knownWorkspacesCache &&
+    knownWorkspacesCache.projectsSig === projectsSig &&
     (now - knownWorkspacesCache.fetchedAt) < KNOWN_WORKSPACES_CACHE_TTL_MS &&
     (knownWorkspacesCache.capacity >= requestedLimit || knownWorkspacesCache.exhausted)
   ) {
     return knownWorkspacesCache.items.slice(0, requestedLimit);
   }
 
-  const fetchLimit = Math.max(requestedLimit, 16);
+  const fetchLimit = Math.max(requestedLimit, 64);
   const results = [];
   const seenPaths = new Set();
-  const seenProjectIds = new Set();
-  if (!DatabaseSync) return results;
-
-  const dbPath = path.join(APP_DATA_DIR, 'conversation_summaries.db');
-  if (!fs.existsSync(dbPath)) return results;
-
-  let db = null;
-  let readSucceeded = false;
-  let reachedLimit = false;
   const fiveDaysAgo = now - (5 * 24 * 60 * 60 * 1000);
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    let rows = db.prepare(`
-      SELECT workspace_uris, project_id, MAX(last_modified_time) AS last_modified_time
-      FROM conversation_summaries
-      WHERE workspace_uris IS NOT NULL AND workspace_uris != ''
-        AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
-        AND COALESCE(nesting_depth, 0) = 0
-        AND project_id IS NOT NULL AND project_id != '' AND project_id != 'default-cli-project'
-      GROUP BY workspace_uris, project_id
-      ORDER BY last_modified_time DESC
-      LIMIT 150
-    `).all();
 
-    if (rows.length === 0) {
-      rows = db.prepare(`
-        SELECT workspace_uris, project_id, MAX(last_modified_time) AS last_modified_time
+  const countOrchTasks = (resolvedWsPath) => {
+    const dbFile = path.join(resolvedWsPath, '.agents', 'agy-orchestrator', 'tasks.sqlite');
+    const hasOrchDb = fs.existsSync(dbFile);
+    let activeTaskCount = 0;
+    if (hasOrchDb && DatabaseSync) {
+      let odb = null;
+      try {
+        odb = new DatabaseSync(dbFile, { readOnly: true });
+        const cRow = odb.prepare(
+          "SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'archived' AND NOT (status = 'done' AND completed_at > 0 AND completed_at < ?)"
+        ).get(fiveDaysAgo);
+        activeTaskCount = Number(cRow?.cnt) || 0;
+      } catch {
+        activeTaskCount = 0;
+      } finally {
+        if (odb) {
+          try { odb.close(); } catch {}
+        }
+      }
+    }
+    return { hasOrchDb, activeTaskCount };
+  };
+
+  const pushWorkspaceCandidate = (resolvedWsPath, workspaceName, lastModifiedMs, { isAntigravityProject = false, requireOrchDb = false } = {}) => {
+    if (!resolvedWsPath || isInternalWorkspacePath(resolvedWsPath)) return;
+    const pathKey = process.platform === 'win32' ? resolvedWsPath.toLowerCase() : resolvedWsPath;
+    if (seenPaths.has(pathKey)) return;
+    if (!fs.existsSync(resolvedWsPath)) return;
+    const { hasOrchDb, activeTaskCount } = countOrchTasks(resolvedWsPath);
+    if (requireOrchDb && !hasOrchDb) return;
+    seenPaths.add(pathKey);
+    results.push({
+      workspaceName: workspaceName || path.basename(resolvedWsPath),
+      workspacePath: resolvedWsPath,
+      lastModifiedMs: Number(lastModifiedMs) || 0,
+      hasOrchDb,
+      activeTaskCount,
+      isAntigravityProject
+    });
+  };
+
+  // Build activity index from conversation_summaries.db (ignoring invalid 0001-01-01 timestamps)
+  const convTsByProjectId = new Map();
+  const convTsByPath = new Map();
+  const dbRows = [];
+  const dbPath = path.join(APP_DATA_DIR, 'conversation_summaries.db');
+  if (DatabaseSync && fs.existsSync(dbPath)) {
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const rows = db.prepare(`
+        SELECT
+          workspace_uris,
+          project_id,
+          MAX(CASE WHEN last_modified_time LIKE '0001-%' THEN '' ELSE last_modified_time END) AS valid_lmt
         FROM conversation_summaries
         WHERE workspace_uris IS NOT NULL AND workspace_uris != ''
           AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
           AND COALESCE(nesting_depth, 0) = 0
         GROUP BY workspace_uris, project_id
-        ORDER BY last_modified_time DESC
-        LIMIT 150
+        ORDER BY valid_lmt DESC
+        LIMIT 200
       `).all();
-    }
 
-    for (const row of rows) {
-      const ws = parseWorkspaceInfo(row.workspace_uris);
-      if (!ws.workspacePath) continue;
-      const resolvedWsPath = path.resolve(ws.workspacePath);
-      if (isInternalWorkspacePath(resolvedWsPath)) continue;
-      const pathKey = process.platform === 'win32' ? resolvedWsPath.toLowerCase() : resolvedWsPath;
-      const pid = String(row.project_id || '').trim();
-      if (seenPaths.has(pathKey)) continue;
-      if (pid && pid !== 'default-cli-project' && seenProjectIds.has(pid)) continue;
-      if (!fs.existsSync(resolvedWsPath)) continue;
-      seenPaths.add(pathKey);
-      if (pid && pid !== 'default-cli-project') seenProjectIds.add(pid);
-      const dbFile = path.join(resolvedWsPath, '.agents', 'agy-orchestrator', 'tasks.sqlite');
-      const hasOrchDb = fs.existsSync(dbFile);
-      let activeTaskCount = 0;
-      if (hasOrchDb) {
-        let odb = null;
-        try {
-          odb = new DatabaseSync(dbFile, { readOnly: true });
-          const cRow = odb.prepare(
-            "SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'archived' AND NOT (status = 'done' AND completed_at > 0 AND completed_at < ?)"
-          ).get(fiveDaysAgo);
-          activeTaskCount = Number(cRow?.cnt) || 0;
-        } catch {
-          activeTaskCount = 0;
-        } finally {
-          if (odb) {
-            try { odb.close(); } catch {}
+      for (const row of rows) {
+        const ts = parseTimestampMs(row.valid_lmt);
+        const pid = String(row.project_id || '').trim();
+        if (pid && pid !== 'default-cli-project' && ts > (convTsByProjectId.get(pid) || 0)) {
+          convTsByProjectId.set(pid, ts);
+        }
+        const ws = parseWorkspaceInfo(row.workspace_uris);
+        if (ws.workspacePath) {
+          const resolvedWsPath = path.resolve(ws.workspacePath);
+          const pk = process.platform === 'win32' ? resolvedWsPath.toLowerCase() : resolvedWsPath;
+          if (ts > (convTsByPath.get(pk) || 0)) {
+            convTsByPath.set(pk, ts);
           }
+          dbRows.push({ resolvedWsPath, workspaceName: ws.workspaceName, ts, pid });
         }
       }
-      results.push({
-        workspaceName: ws.workspaceName || path.basename(resolvedWsPath),
-        workspacePath: resolvedWsPath,
-        lastModifiedMs: parseTimestampMs(row.last_modified_time),
-        hasOrchDb,
-        activeTaskCount
-      });
-      if (results.length >= fetchLimit) {
-        reachedLimit = true;
-        break;
+    } catch {
+      // Ignore DB read issues gracefully
+    } finally {
+      if (db) {
+        try { db.close(); } catch {}
       }
-    }
-    readSucceeded = true;
-  } catch {
-    // Ignore DB read issues gracefully
-  } finally {
-    if (db) {
-      try { db.close(); } catch {}
     }
   }
 
-  if (readSucceeded) {
-    knownWorkspacesCache = {
-      fetchedAt: Date.now(),
-      capacity: fetchLimit,
-      exhausted: !reachedLimit,
-      items: results
-    };
+  // 1. Primary source: Antigravity official registered projects (~/.gemini/config/projects/*.json)
+  const registeredProjects = readAntigravityProjects();
+  for (const proj of registeredProjects) {
+    const pk = process.platform === 'win32' ? proj.workspacePath.toLowerCase() : proj.workspacePath;
+    const convTs = Math.max(
+      proj.projectId ? (convTsByProjectId.get(proj.projectId) || 0) : 0,
+      convTsByPath.get(pk) || 0
+    );
+    const effectiveTs = Math.max(proj.mtimeMs, convTs);
+    pushWorkspaceCandidate(proj.workspacePath, proj.projectName, effectiveTs, { isAntigravityProject: true });
   }
-  return results.slice(0, requestedLimit);
+
+  // 2. Secondary source: keep any non-registered workspace that already has an orchestrator board
+  // (or fall back to all DB workspaces if ~/.gemini/config/projects is empty/absent)
+  const hasRegistered = registeredProjects.length > 0;
+  for (const row of dbRows) {
+    if (results.length >= fetchLimit) break;
+    pushWorkspaceCandidate(row.resolvedWsPath, row.workspaceName, row.ts, {
+      isAntigravityProject: false,
+      requireOrchDb: hasRegistered
+    });
+  }
+
+  // 3. Always ensure active env workspace is discoverable even before a project json or DB row lands
+  for (const envKey of ['ANTIGRAVITY_WORKSPACE_ROOT', 'ANTIGRAVITY_PROJECT_ROOT', 'WORKSPACE_ROOT']) {
+    const rawEnv = String(process.env[envKey] || '').trim();
+    if (!rawEnv) continue;
+    try {
+      const resolvedEnv = path.resolve(rawEnv);
+      pushWorkspaceCandidate(resolvedEnv, path.basename(resolvedEnv), now, { isAntigravityProject: false });
+    } catch {}
+  }
+
+  // Sort: registered Antigravity projects first (newest added / most recently active on top)
+  results.sort((a, b) => {
+    if (Boolean(a.isAntigravityProject) !== Boolean(b.isAntigravityProject)) {
+      return a.isAntigravityProject ? -1 : 1;
+    }
+    return (b.lastModifiedMs - a.lastModifiedMs) || a.workspaceName.localeCompare(b.workspaceName);
+  });
+
+  const reachedLimit = results.length > fetchLimit;
+  const trimmed = results.slice(0, fetchLimit);
+  knownWorkspacesCache = {
+    fetchedAt: Date.now(),
+    projectsSig,
+    capacity: fetchLimit,
+    exhausted: !reachedLimit,
+    items: trimmed
+  };
+  return trimmed.slice(0, requestedLimit);
 }
 
 /**
